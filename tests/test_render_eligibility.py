@@ -133,6 +133,24 @@ class RenderEligibilityCharacterizationTests(unittest.TestCase):
                 self.assertEqual(str(caught.exception), message)
 
 
+    def test_used_stream_without_index_is_rejected_by_both_consumers(self):
+        # Compatibility exception (docs/ARCHITECTURE.md; PR #19 review): before S5b only compile_render raised
+        # this, and derive_output_expectations succeeded. Such metadata could never render.
+        cases = {'video': metadata(without(video(), 'index'), audio(1)),
+                 'second audio': metadata(video(), audio(1), without(audio(2), 'index'))}
+        for case, meta in cases.items():
+            for consumer in (lambda: compile_render(self.plan, Path('out.mp4'), meta),
+                             lambda: derive_output_expectations(self.plan, meta)):
+                with self.subTest(case):
+                    with self.assertRaises(KeyError) as caught:
+                        consumer()
+                    self.assertEqual(caught.exception.args, ('index',))
+
+    def test_unused_stream_without_index_is_still_accepted(self):
+        meta = metadata(without(video(disposition={'attached_pic': 1}), 'index'), video(index=1), audio(2))
+        self.assertEqual(derive_output_expectations(self.plan, meta).video_frames, 75)
+
+
 class EligibleRenderTests(unittest.TestCase):
     """The renderer-owned eligibility result shared by command construction and output expectations."""
 

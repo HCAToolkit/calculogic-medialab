@@ -21,7 +21,8 @@ class EligibleRender:
 def eligible_render(plan, metadata):
     """Make every render eligibility decision. Checks and messages are the v1 ones, in v1 order."""
     v, audio = _eligible_streams(plan, metadata)
-    # Origin 0 is the verified zero start; the rate is the probed one that passed the 30 fps check.
+    # Origin 0 is the bootstrap convention: a nonzero start_time was rejected and a missing one defaults
+    # to zero. The rate is the probed one that passed the 30 fps check.
     # Applying a grid is the existing CFR assumption: a nominal rate is evidence, not proof.
     grid = FrameGrid(0, FrameRate(probe_value(v, 'r_frame_rate')))
     frame_ranges = []
