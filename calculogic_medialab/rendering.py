@@ -34,6 +34,10 @@ def compile_render(plan, output, metadata):
     args = ['ffmpeg', '-hide_banner', '-nostdin', '-n', '-i', plan.source, '-filter_complex', ';'.join(filters)]
     for label in outputs:
         args += ['-map', label]
+    # Output metadata policy (docs/ARCHITECTURE.md): source chapters are in the source time domain and
+    # descriptive tags describe the source, so no scope is inherited (global, per-stream, chapters);
+    # muxer/encoder tags may still appear.
+    args += ['-map_metadata', '-1', '-map_metadata:s', '-1', '-map_chapters', '-1']
     args += ['-c:v', 'libx264', '-preset', 'fast', '-crf', '20', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', str(output)]
     return args
 
