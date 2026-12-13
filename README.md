@@ -24,7 +24,7 @@ Invoke-Item "$work\bootstrap-edited.mp4"
 
 Expected: 52 seconds, 1560 video frames, one audio track. Source-specific paths, plans and exports remain local: keep generated artifacts outside the repository (as `$work` does here) or in the ignored `work/` folder. See [generated artifacts](docs/ARCHITECTURE.md#generated-artifacts) for the recommended names. Output names cannot be reused without renaming or deliberately removing the old output yourself.
 
-Import the prior recognition result (the sample began 30 seconds into the source). Raw Whisper output saved earlier as `.json` is not covered by `.gitignore`; rename it to `*.whisper.ndjson` or keep it outside the repository:
+Import the prior recognition result (the sample began 30 seconds into the source). Raw Whisper output saved earlier as `.json` is not covered by `.gitignore`: either rename it to `*.whisper.ndjson`, or keep it outside the repository and substitute its existing filename (for example `test-cpu.json`) in the command below:
 
 ```powershell
 python -m calculogic_medialab import-transcript "$work\test-cpu.whisper.ndjson" "$video" --sample-start-ms 30000 --output "$work\bootstrap.transcript.json"

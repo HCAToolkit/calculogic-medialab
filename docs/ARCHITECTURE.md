@@ -12,7 +12,7 @@ A dependency-light local CLI inspects media, creates explicit source-relative ed
 - `__main__.py`: CLI argument handling and composition, no domain logic. Local user is the trust boundary; do not expose this CLI as a remote service.
 
 ## Generated artifacts
-Generated project data holds machine-local paths and, for transcripts, recognized speech. It must not be committed. The primary privacy boundary is storage location: keep generated artifacts outside the repository, or inside the ignored `work/` workspace at the repository root. Targeted `.gitignore` rules are an additional safeguard for the recommended names below, not the boundary itself; a file saved under another name inside the repository is not protected.
+Generated project data holds machine-local paths and, for transcripts, recognized speech. It must not be committed. The primary privacy boundary is storage location: keep generated artifacts outside the repository, or inside the ignored `work/` workspace at the repository root. Targeted `.gitignore` rules are an additional safeguard for the recommended names below, not the boundary itself. Outside an ignored workspace, a file saved under another name is not necessarily ignored, and ignore rules never protect files that are already tracked or added with `git add --force`.
 
 | Artifact | Recommended name | Producer |
 |---|---|---|
