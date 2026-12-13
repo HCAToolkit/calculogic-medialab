@@ -60,7 +60,7 @@ class CoreTests(unittest.TestCase):
             r = import_whisper_ndjson(n, f, 30000)
             self.assertEqual(r['segments'][0]['source_start_ms'], 65952)
             self.assertEqual(r['segments'][0]['source_end_ms'], 74952)
-            self.assertEqual(r['source'], str(f.resolve()))  # transcript v1 field unchanged for a regular file
+            self.assertEqual(r['source']['locator'], str(f.resolve()))  # v2 keeps the resolved path as the locator
 
     def test_transcript_rejects_directory_source(self):
         with tempfile.TemporaryDirectory() as d:

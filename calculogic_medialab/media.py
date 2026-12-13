@@ -4,6 +4,7 @@ import re
 import subprocess
 from fractions import Fraction
 from pathlib import Path
+from .identity import FileLocator, SizeMtimeEvidence
 
 
 def resolve_source_file(source):
@@ -51,3 +52,15 @@ def probe_value(stream, field, default=None, *, label=None):
 def source_signature(source):
     stat = Path(source).stat()
     return {'size_bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
+
+
+def observe_file_evidence(locator):
+    """Weak revision evidence for the file at `locator` now, or None if the locator does not resolve to a
+    regular file (missing, a directory or a special file). Comparing evidence belongs to identity.py."""
+    if not isinstance(locator, FileLocator):
+        raise ValueError(f'Expected a FileLocator, not {locator!r}')
+    try:
+        path = resolve_source_file(locator.path)
+    except (OSError, ValueError):
+        return None
+    return SizeMtimeEvidence(**source_signature(path))
