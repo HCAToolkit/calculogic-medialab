@@ -29,5 +29,7 @@ These names are a project-level decision recorded on issue #1, not a canonical C
 ## Target architecture (proposed, not current runtime truth)
 Independent asset/stream identity, multi-file session mapping, observation providers (speech, silence, VAD, alignment), edit policies, persistent edit revisions, composition, render jobs, output verification, CLI and MCP adapters. Project roots and authorized directories, bounded result pagination and explicit job cancellation precede remote integration. AI peer review is a separate optional integration, not a rendering dependency. No browser scraping.
 
+Proposed temporal and media identity contracts (issue #11, S5) are in [TEMPORAL_AND_MEDIA_IDENTITY.md](TEMPORAL_AND_MEDIA_IDENTITY.md). They await review and owner approval, and they describe no current runtime behavior; the sections above remain the record of current behavior.
+
 ## Bootstrap limits
 Only one source per edit, 1–32 ordered keep intervals, 30 fps nominal input, H.264/AAC output, mono/stereo or other FFmpeg-supported audio layouts, no transitions, no vertical composition or direct transcription in CLI yet. Source signature (size + mtime) detects ordinary edits, not adversarial content changes. An input with incorrect nominal frame rate or variable timestamps needs a future frame-index verification path. The CLI is not a security sandbox. No public licensing decision is made.
