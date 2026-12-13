@@ -7,7 +7,8 @@ from pathlib import Path
 from calculogic_medialab.temporal import SourceRange
 from calculogic_medialab.editing import create_plan, EditPlan
 from calculogic_medialab.transcription import import_whisper_ndjson
-from calculogic_medialab.rendering import render
+from calculogic_medialab.rendering import render, compile_render
+from calculogic_medialab.media import probe_value
 
 
 class CoreTests(unittest.TestCase):
@@ -23,6 +24,29 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(p, EditPlan.from_dict(p.to_dict()))
             self.assertEqual(p.duration_ms, 2000)
             with self.assertRaises(ValueError): create_plan(f, [SourceRange(0, 1000), SourceRange(500, 2000)])
+
+    def test_plan_rejects_directory_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError, 'Expected a media file'):
+                create_plan(d, [SourceRange(0, 1000)])
+
+    def test_probe_value_parses_exactly_and_rejects_invalid(self):
+        self.assertEqual(probe_value({'r': '30000/1001'}, 'r') * 1001, 30000)
+        self.assertEqual(probe_value({}, 'start_time', '0'), 0)
+        for bad in ('0/0', 'N/A', ''):
+            with self.assertRaisesRegex(ValueError, 'invalid r metadata'):
+                probe_value({'index': 0, 'r': bad}, 'r')
+        with self.assertRaisesRegex(ValueError, 'no r metadata'):
+            probe_value({'index': 0}, 'r')
+
+    def test_undefined_frame_rate_is_rejected_by_render_eligibility(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / 'source'; f.touch()
+            plan = create_plan(f, [SourceRange(0, 1000)])
+            video = {'index': 0, 'codec_type': 'video', 'r_frame_rate': '30/1', 'avg_frame_rate': '0/0', 'start_time': '0', 'duration': '4'}
+            audio = {'index': 1, 'codec_type': 'audio', 'start_time': '0', 'duration': '4'}
+            with self.assertRaisesRegex(ValueError, "invalid avg_frame_rate metadata: '0/0'"):
+                compile_render(plan, Path(d) / 'out.mp4', {'streams': [video, audio]})
 
     def test_transcript_offset(self):
         with tempfile.TemporaryDirectory() as d:

@@ -2,7 +2,7 @@
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from .temporal import SourceRange
-from .media import source_signature
+from .media import resolve_source_file, source_signature
 
 
 @dataclass(frozen=True)
@@ -39,5 +39,5 @@ class EditPlan:
 
 
 def create_plan(source, ranges):
-    path = Path(source).resolve(strict=True)
+    path = resolve_source_file(source)
     return EditPlan(str(path), **source_signature(path), keep=tuple(ranges))

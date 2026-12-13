@@ -1,0 +1,44 @@
+"""CLI error contract: invalid input exits 1 with a controlled message, never a traceback."""
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+from calculogic_medialab.__main__ import main
+from calculogic_medialab.editing import create_plan
+from calculogic_medialab.temporal import SourceRange
+
+
+def run_cli(*argv):
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with mock.patch('sys.argv', ['medialab', *argv]), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        code = main()
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+class CliErrorContractTests(unittest.TestCase):
+    def test_plan_with_directory_source_fails_cleanly(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / 'x.plan.json'
+            code, _, err = run_cli('plan', d, '--keep', '0:1000', '--output', str(out))
+            self.assertEqual(code, 1)
+            self.assertTrue(err.startswith('Media Lab: Expected a media file'), err)
+            self.assertFalse(out.exists())
+
+    def test_render_with_undefined_frame_rate_fails_cleanly(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / 'source'; src.touch()
+            plan_path = Path(d) / 'x.plan.json'
+            plan_path.write_text(json.dumps(create_plan(src, [SourceRange(0, 1000)]).to_dict()))
+            # Substitute the probe result: a real file with 0/0 rate metadata is not portable to synthesize.
+            metadata = {'streams': [
+                {'index': 0, 'codec_type': 'video', 'r_frame_rate': '0/0', 'avg_frame_rate': '0/0', 'start_time': '0', 'duration': '4'},
+                {'index': 1, 'codec_type': 'audio', 'start_time': '0', 'duration': '4'}]}
+            with mock.patch('calculogic_medialab.rendering.inspect_media', return_value=metadata):
+                code, _, err = run_cli('render', str(plan_path), str(Path(d) / 'out.mp4'))
+            self.assertEqual(code, 1)
+            self.assertIn("invalid r_frame_rate metadata: '0/0'", err)
+            self.assertTrue(err.startswith('Media Lab: '), err)
+            self.assertFalse((Path(d) / 'out.mp4').exists())
