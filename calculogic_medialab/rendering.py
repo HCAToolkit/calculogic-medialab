@@ -1,10 +1,13 @@
-"""Compile bounded source ranges into an FFmpeg filter graph."""
+"""Compile bounded source ranges into an FFmpeg filter graph, and verify the rendered output."""
 import subprocess
+from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from .media import inspect_media, probe_value, source_signature
 
 
-def compile_render(plan, output, metadata):
+def _eligible_streams(plan, metadata):
+    """Select the bootstrap's video and audio streams and enforce render eligibility."""
     streams = metadata['streams']
     video = [s for s in streams if s['codec_type'] == 'video' and not s.get('disposition', {}).get('attached_pic')]
     audio = [s for s in streams if s['codec_type'] == 'audio']
@@ -20,6 +23,11 @@ def compile_render(plan, output, metadata):
             raise ValueError('Stream duration missing; bootstrap requires explicit stream durations')
         if probe_value(s, 'duration') * 1000 < plan.keep[-1].end_ms:
             raise ValueError('Keep range exceeds stream duration')
+    return v, audio
+
+
+def compile_render(plan, output, metadata):
+    v, audio = _eligible_streams(plan, metadata)
     filters = []
     inputs = []
     for i, r in enumerate(plan.keep):
@@ -42,6 +50,79 @@ def compile_render(plan, output, metadata):
     return args
 
 
+# Output verification (docs/ARCHITECTURE.md, issue #8). Depends only on probe data, not on command
+# construction above, so it can be extracted from this module without changing its contract.
+
+@dataclass(frozen=True)
+class OutputExpectations:
+    video_frames: int
+    duration: Fraction           # seconds
+    frame_rate: Fraction         # expected output fps (currently the source rate); one frame is the tolerance
+    stream_types: tuple          # e.g. ('video', 'audio', 'audio'), in output order
+
+
+class OutputVerificationError(ValueError):
+    def __init__(self, mismatches):
+        self.mismatches = tuple(mismatches)
+        super().__init__('Rendered output failed verification: ' + '; '.join(self.mismatches))
+
+
+def derive_output_expectations(plan, metadata):
+    v, audio = _eligible_streams(plan, metadata)
+    frames = sum(end - start for start, end in (r.frame_bounds_30() for r in plan.keep))
+    return OutputExpectations(video_frames=frames, duration=Fraction(plan.duration_ms, 1000),
+                              frame_rate=probe_value(v, 'r_frame_rate'),
+                              stream_types=('video',) + ('audio',) * len(audio))
+
+
+def _exact_seconds(value):
+    """Format an exact duration to microseconds with integer arithmetic only (no float conversion)."""
+    micros = round(value * 1_000_000)
+    sign = '-' if micros < 0 else ''
+    whole, frac = divmod(abs(micros), 1_000_000)
+    return f'{sign}{whole}.{frac:06d}s'
+
+
+def verify_output(expectations, output_probe):
+    """Compare observed output structure with expectations; raise listing every mismatch.
+
+    Structural only: confirms stream types and positions, not which content each stream carries.
+    Only the consumed probe structure is checked (object, list of stream objects, format object).
+    """
+    if not isinstance(output_probe, dict):
+        raise OutputVerificationError(['output probe is not an object'])
+    mismatches = []
+    streams = output_probe.get('streams')
+    if not isinstance(streams, list) or not all(isinstance(s, dict) for s in streams):
+        mismatches.append('output probe streams is not a list of objects')
+        streams = []
+    else:
+        types = tuple(s.get('codec_type') for s in streams)
+        if types != expectations.stream_types:
+            mismatches.append(f'stream types {types} != expected {expectations.stream_types}')
+    video = [s for s in streams if s.get('codec_type') == 'video']
+    if len(video) == 1:
+        try:
+            frames = probe_value(video[0], 'nb_frames')
+            if frames != expectations.video_frames:
+                mismatches.append(f'video frames {frames} != expected {expectations.video_frames}')
+        except ValueError as exc:
+            mismatches.append(str(exc))
+    container = output_probe.get('format', {})
+    if not isinstance(container, dict):
+        mismatches.append('output probe format is not an object')
+    else:
+        try:
+            duration = probe_value(container, 'duration', label='Container')
+            if abs(duration - expectations.duration) > 1 / expectations.frame_rate:
+                mismatches.append(f'duration {_exact_seconds(duration)} differs from expected '
+                                  f'{_exact_seconds(expectations.duration)} by more than one frame')
+        except ValueError as exc:
+            mismatches.append(str(exc))
+    if mismatches:
+        raise OutputVerificationError(mismatches)
+
+
 def render(plan, output):
     target = Path(output).resolve()
     if target.suffix.lower() != '.mp4':
@@ -51,5 +132,9 @@ def render(plan, output):
     if source_signature(plan.source) != {'size_bytes': plan.size_bytes, 'mtime_ns': plan.mtime_ns}:
         raise ValueError('Source signature changed since plan creation')
     metadata = inspect_media(plan.source)
+    expectations = derive_output_expectations(plan, metadata)
     subprocess.run(compile_render(plan, target, metadata), check=True)
-    return inspect_media(target)
+    # Not yet safe publication (issue #8, PR 2): a failing output stays at target and this raises.
+    result = inspect_media(target)
+    verify_output(expectations, result)
+    return result
