@@ -8,8 +8,8 @@ A dependency-light local CLI inspects media, creates explicit source-relative ed
 - `identity.py` (issue #20, S5c; contract in [TEMPORAL_AND_MEDIA_IDENTITY.md](TEMPORAL_AND_MEDIA_IDENTITY.md) §5): pure media identity values with no I/O and no dependency on temporal values. Edit plans already record source evidence and transcripts now do too, so this is the second consumer that §5.2 named as the extraction point.
   - `FileLocator(path)`: where a revision can be read on this machine now. It holds an absolute path string. It is machine-local, never committed, and never an identity: a moved file has a new locator, and two locators can name one file.
   - `SizeMtimeEvidence(size_bytes, mtime_ns)`: **weak** revision evidence. It is a change detector, not content identity: content can change while both values are kept, and a copy or a coarser filesystem can change `mtime_ns` without changing content. Serialized as `{"kind": "size_mtime", "size_bytes": ..., "mtime_ns": ...}`; reading a different kind or extra keys raises `ValueError`.
-  - `check_evidence(recorded, observed)` returns an `EvidenceCheck` with the outcome and both evidence values. Outcomes are decided in this order:
-    1. `insufficient`: nothing was recorded, or the recorded and observed evidence are of kinds that cannot be compared; reading the locator cannot help;
+  - `check_evidence(recorded, observed)` returns an `EvidenceCheck` with the outcome and both evidence values. Each argument is `SizeMtimeEvidence` or `None` (`None` observed means the locator gave no evidence); anything else raises `ValueError`. With one evidence kind there is nothing to reconcile between kinds; a second kind would define how it compares when it is added. Outcomes are decided in this order:
+    1. `insufficient`: nothing was recorded, so reading the locator cannot help;
     2. `unavailable`: the locator does not resolve to a regular file now;
     3. `mismatch`: the evidence differs, so content or only metadata changed;
     4. `match`: the evidence agrees. With weak evidence this is not proof of identical content.
