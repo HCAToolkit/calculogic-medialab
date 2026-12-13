@@ -29,11 +29,16 @@ class SourceRange:
 # docs/TEMPORAL_AND_MEDIA_IDENTITY.md sections 3.4-3.6. Pure values with no I/O; SourceRange above
 # and the v1 plan keep their own millisecond contract. Domain keys and mappings belong to S5d.
 
+def _exact_rational(value, what):
+    """Unit-neutral exact number: int (not bool) or Fraction, as a Fraction."""
+    if isinstance(value, Fraction) or type(value) is int:
+        return Fraction(value)
+    raise ValueError(f'Expected {what} (int or Fraction), not {type(value).__name__}: {value!r}')
+
+
 def exact_seconds(value):
     """Return value as an exact Fraction of seconds. Only int (not bool) and Fraction are accepted."""
-    if isinstance(value, Fraction) or (type(value) is int):
-        return Fraction(value)
-    raise ValueError(f'Expected exact seconds (int or Fraction), not {type(value).__name__}: {value!r}')
+    return _exact_rational(value, 'exact seconds')
 
 
 def ms_to_seconds(ms):
@@ -56,7 +61,7 @@ class FrameRate:
     value: Fraction
 
     def __post_init__(self):
-        value = exact_seconds(self.value)
+        value = _exact_rational(self.value, 'an exact frame rate')
         if value <= 0:
             raise ValueError(f'Expected a positive exact frame rate, not {self.value!r}')
         object.__setattr__(self, 'value', value)
@@ -87,6 +92,48 @@ class CellConversion:
     cells: tuple = None
     start_residual: Fraction = None
     end_residual: Fraction = None
+
+    # Outcomes that report a failure, and the only policies that can produce each one.
+    _FAILURE_POLICIES = {
+        ConversionOutcome.NOT_ON_GRID: {ConversionPolicy.EXACT},
+        ConversionOutcome.NO_ELIGIBLE_FRAMES: {ConversionPolicy.INWARD},
+        ConversionOutcome.OUT_OF_BOUNDS: set(ConversionPolicy),
+    }
+
+    def __post_init__(self):
+        """Reject any state cells_for could not return. Checks use only the result's own fields."""
+        start, end = exact_seconds(self.requested_start), exact_seconds(self.requested_end)
+        if not start < end:
+            raise ValueError('Requested range must be nonempty')
+        if not isinstance(self.policy, ConversionPolicy) or not isinstance(self.outcome, ConversionOutcome):
+            raise ValueError('Expected ConversionPolicy and ConversionOutcome members')
+        object.__setattr__(self, 'requested_start', start)
+        object.__setattr__(self, 'requested_end', end)
+        payload = (self.cells, self.start_residual, self.end_residual)
+        if self.outcome in self._FAILURE_POLICIES:
+            if payload != (None, None, None):
+                raise ValueError(f'{self.outcome.value} carries no cells or residuals')
+            if self.policy not in self._FAILURE_POLICIES[self.outcome]:
+                raise ValueError(f'{self.outcome.value} cannot come from the {self.policy.value} policy')
+            return
+        cells = self.cells
+        if (type(cells) is not tuple or len(cells) != 2 or any(type(c) is not int for c in cells)
+                or not 0 <= cells[0] < cells[1]):
+            raise ValueError(f'Expected cells as a tuple (first, last) of integers, 0 <= first < last: {cells!r}')
+        start_residual, end_residual = (_exact_rational(r, 'an exact residual') for r in payload[1:])
+        object.__setattr__(self, 'start_residual', start_residual)
+        object.__setattr__(self, 'end_residual', end_residual)
+        if self.outcome is ConversionOutcome.EXACT:
+            if start_residual or end_residual:
+                raise ValueError('exact outcome needs zero residuals')
+            return
+        signs = {ConversionPolicy.INWARD: (1, -1), ConversionPolicy.OUTWARD: (-1, 1)}.get(self.policy)
+        if signs is None:
+            raise ValueError('quantized outcome needs the inward or outward policy')
+        if not (start_residual or end_residual):
+            raise ValueError('quantized outcome needs a non-zero residual')
+        if start_residual * signs[0] < 0 or end_residual * signs[1] < 0:
+            raise ValueError(f'Residual signs do not match the {self.policy.value} policy')
 
 
 @dataclass(frozen=True)

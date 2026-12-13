@@ -4,8 +4,8 @@ import dataclasses
 import unittest
 from decimal import Decimal
 from fractions import Fraction as F
-from calculogic_medialab.temporal import (ConversionOutcome as O, ConversionPolicy as P, FrameGrid, FrameRate,
-                                          SourceRange, exact_seconds, ms_to_seconds, seconds_to_ms)
+from calculogic_medialab.temporal import (CellConversion, ConversionOutcome as O, ConversionPolicy as P, FrameGrid,
+                                          FrameRate, SourceRange, exact_seconds, ms_to_seconds, seconds_to_ms)
 
 NTSC = F(30000, 1001)
 
@@ -106,6 +106,8 @@ class ConversionOutcomeTests(unittest.TestCase):
         outward = g.cells_for(1, 2, P.OUTWARD)
         self.assertEqual((outward.outcome, outward.cells), (O.QUANTIZED, (29, 60)))
         self.assertEqual(g.time_of(60) - g.time_of(29), F(31031, 30000))
+        self.assertEqual((inward.start_residual, inward.end_residual), (F(1, 1000), F(-941, 30000)))
+        self.assertEqual((outward.start_residual, outward.end_residual), (F(-971, 30000), F(1, 500)))
         # Integer milliseconds meet this grid only every 30 frames (1001 ms).
         self.assertEqual(seconds_to_ms(g.time_of(30)), 1001)
         with self.assertRaises(ValueError):
@@ -143,6 +145,86 @@ class ConversionOutcomeTests(unittest.TestCase):
                 self.assertEqual(result.outcome, O.NOT_ON_GRID, start)
             else:
                 self.assertEqual((result.outcome, result.cells), (O.EXACT, expected), start)
+
+    def test_exact_policy_rejects_either_endpoint_off_the_grid(self):
+        for start, end in ((0, F(1, 60)), (F(1, 60), F(1, 30))):
+            self.assertEqual(grid().cells_for(start, end).outcome, O.NOT_ON_GRID, (start, end))
+
+    def test_inward_inside_one_cell_has_no_eligible_frames(self):
+        g = grid()
+        self.assertEqual(g.cells_for(F(1, 90), F(2, 90), P.INWARD).outcome, O.NO_ELIGIBLE_FRAMES)
+        outward = g.cells_for(F(1, 90), F(2, 90), P.OUTWARD)
+        self.assertEqual((outward.outcome, outward.cells), (O.QUANTIZED, (0, 1)))
+
+    def test_zero_cell_grid_has_only_its_origin_boundary(self):
+        g = grid(origin=F(1, 2), cell_count=0)
+        self.assertEqual(g.time_of(0), F(1, 2))
+        with self.assertRaises(ValueError):
+            g.time_of(1)
+        for policy in P:
+            self.assertEqual(g.cells_for(F(1, 2), 1, policy).outcome, O.OUT_OF_BOUNDS)
+
+    def test_negative_origin(self):
+        g = grid(origin=F(-2, 3), cell_count=40)
+        self.assertEqual(g.time_of(20), 0)
+        result = g.cells_for(F(-2, 3), 0)
+        self.assertEqual((result.outcome, result.cells), (O.EXACT, (0, 20)))
+        self.assertEqual(g.cells_for(-1, 0).outcome, O.OUT_OF_BOUNDS)
+
+
+class ConversionResultInvariantTests(unittest.TestCase):
+    """A result built directly cannot hold a state cells_for would never return (PR #17 review, P1)."""
+
+    def build(self, **changes):
+        fields = dict(requested_start=F(1, 3000), requested_end=F(1, 15), policy=P.OUTWARD, outcome=O.QUANTIZED,
+                      cells=(0, 2), start_residual=F(-1, 3000), end_residual=F(0))
+        fields.update(changes)
+        return CellConversion(**fields)
+
+    def test_valid_results_construct_and_normalize_to_fractions(self):
+        result = self.build(requested_start=0, requested_end=1, policy=P.EXACT, outcome=O.EXACT, cells=(0, 30),
+                            start_residual=0, end_residual=0)
+        self.assertIsInstance(result.requested_start, F)
+        self.assertIsInstance(result.start_residual, F)
+        self.assertEqual(self.build(), grid().cells_for(F(1, 3000), F(1, 15), P.OUTWARD))
+        for outcome, policy in ((O.NOT_ON_GRID, P.EXACT), (O.NO_ELIGIBLE_FRAMES, P.INWARD), (O.OUT_OF_BOUNDS, P.OUTWARD)):
+            self.build(outcome=outcome, policy=policy, cells=None, start_residual=None, end_residual=None)
+
+    def test_reviewer_reproduction_is_rejected(self):
+        with self.assertRaises(ValueError):
+            CellConversion(0.5, 0, P.EXACT, O.EXACT)
+
+    def test_cells_must_be_an_immutable_ordered_pair(self):
+        for cells in ([0, 2], (0,), (0, 1, 2), (2, 0), (1, 1), (-1, 2), (True, 2), (0.0, 2), None):
+            with self.assertRaises(ValueError, msg=cells):
+                self.build(cells=cells)
+
+    def test_requested_range_policy_and_outcome_are_validated(self):
+        for changes in (dict(requested_start=0.0), dict(requested_end='1/15'), dict(requested_end=F(1, 3000)),
+                        dict(requested_end=0), dict(policy='outward'), dict(outcome='quantized')):
+            with self.assertRaises(ValueError, msg=changes):
+                self.build(**changes)
+
+    def test_residuals_match_the_outcome_and_policy(self):
+        for changes in (dict(start_residual=None), dict(end_residual=0.0),
+                        dict(start_residual=F(0)),                        # quantized needs a non-zero residual
+                        dict(start_residual=F(1, 3000)),                  # outward cannot start late
+                        dict(end_residual=F(-1, 100)),                    # outward cannot end early
+                        dict(policy=P.INWARD),                            # inward cannot start early
+                        dict(policy=P.EXACT),                             # exact never quantizes
+                        dict(outcome=O.EXACT)):                           # exact needs zero residuals
+            with self.assertRaises(ValueError, msg=changes):
+                self.build(**changes)
+
+    def test_failed_outcomes_carry_no_payload_and_match_their_policy(self):
+        failed = dict(cells=None, start_residual=None, end_residual=None)
+        for outcome, policy in ((O.NOT_ON_GRID, P.INWARD), (O.NOT_ON_GRID, P.OUTWARD),
+                                (O.NO_ELIGIBLE_FRAMES, P.EXACT), (O.NO_ELIGIBLE_FRAMES, P.OUTWARD)):
+            with self.assertRaises(ValueError, msg=(outcome, policy)):
+                self.build(outcome=outcome, policy=policy, **failed)
+        for payload in (dict(cells=(0, 2)), dict(start_residual=F(0)), dict(end_residual=F(0))):
+            with self.assertRaises(ValueError, msg=payload):
+                self.build(outcome=O.OUT_OF_BOUNDS, **{**failed, **payload})
 
 
 if __name__ == '__main__':
