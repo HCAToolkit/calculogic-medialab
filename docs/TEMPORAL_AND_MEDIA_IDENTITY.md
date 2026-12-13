@@ -324,7 +324,7 @@ This uses the keep ranges from the README quick start.
 | Scenario | Evidence outcome | Expected conceptual behavior |
 |---|---|---|
 | Moved or renamed | Old locator unavailable; a file elsewhere matches | Rebinding the revision to the new locator needs explicit confirmation. Never rebind silently. |
-| Copied | Two locators, both match | Two copies of matching content. Whether they are one asset with two locators or two assets is a project decision. |
+| Copied | Two locators, both match | Two locators with matching evidence. That is not necessarily matching content (weak evidence cannot establish it), and nothing is bound automatically. Whether they are one asset with two locators or two assets is a project decision. |
 | Hard-linked | Two paths, one underlying file | They share one underlying file, so editing through either changes both. That does not by itself establish project-level logical identity; associations stay user-confirmed. |
 | Replaced at the same path | Mismatch | Treated as a possible new revision. Artifacts that reference the old revision are flagged, never migrated automatically. |
 | Modified in place | Mismatch | Same as replaced. |
@@ -353,6 +353,7 @@ Each needs a demonstrated requirement and a tradeoff evaluation in its own slice
 
   The 100 ms grid is a **restriction of the serialized v1 contract** and stays part of v1, so every v1 plan remains loadable. A future plan version would hold exact source times with their domain and identity references, and the frame-grid check would move to renderer eligibility against the probed stream. Edit-time conversions are recorded by the edit; render-time quantization and realization are recorded at the render boundary (3.6, 3.7).
 - **Transcript v1 stays valid and unchanged.** Its source binding has no revision evidence, so binding a v1 transcript to an asset is **unverified**. Reading a v1 transcript never fabricates provenance it did not record. A future version would add a revision reference, revision evidence and extraction provenance (the sample → source mapping).
+  - Transcript v2 (S5c, issue #20) adds only the revision evidence, as weak evidence observed at import, inside a source binding. It has no revision reference, because the identifier scheme (U4) is undecided. Extraction provenance stays the asserted `sample_offset_ms`, as in v1. Import writes v2; v1 documents remain readable (`ARCHITECTURE.md`, `transcription.py`).
 - **Where each current restriction belongs:**
 
 | Restriction | Belongs to |
@@ -400,7 +401,7 @@ Each needs its own issue, review and owner approval. The order follows the revie
 1. **Transcript source validation fix (U11).** Reuse `media.resolve_source_file`, with a regression test. Independent of the identity design.
 2. **S5a — temporal value types (issue #16).** Exact media time, frame rate, frame grid, conversion functions with named policies and explicit outcomes, and tests from section 4. Pure code; no schema or CLI change.
 3. **S5b — renderer eligibility on the probed grid (O1; issue #18).** Only if it establishes a real, reusable eligibility seam: the renderer checks plan ranges against the source's grid at compile time, keeping v1 behavior. No new plan version and no expansion of accepted frame rates.
-4. **S5c — shared identity for transcripts (O3).** Revision identity and evidence values and a transcript version that records them, without being forced to introduce a persistent registry or identifier scheme that no binding requires. Reads v1 without fabricating provenance.
+4. **S5c — shared identity for transcripts (O3; issue #20).** Revision identity and evidence values and a transcript version that records them, without being forced to introduce a persistent registry or identifier scheme that no binding requires. Reads v1 without fabricating provenance.
 5. **S5d — read-only v1 projection.** A source → edited mapping derived from a v1 plan; projecting transcript segments onto the edited timeline, with explicit unmapped results and the binding limits stated. Needs no new identity storage.
 
 **Separately scoped:** S6 (OBS/MKV investigation) can proceed independently and supplies evidence for U2. Later work: a plan version with exact times, session placement, frame timestamp tables, render realization records, and published-trim records.
