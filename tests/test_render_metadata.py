@@ -7,7 +7,7 @@ import unittest
 from array import array
 from pathlib import Path
 from calculogic_medialab.editing import create_plan
-from calculogic_medialab.rendering import render
+from calculogic_medialab.rendering import compile_render, render
 from calculogic_medialab.temporal import SourceRange
 
 DESCRIPTIVE = {'title': 'Synthetic title', 'artist': 'Synthetic artist', 'comment': 'Synthetic comment'}
@@ -48,6 +48,7 @@ class OutputMetadataPolicyTests(unittest.TestCase):
             self.assertEqual(len(source['chapters']), 2)
             for key, value in DESCRIPTIVE.items():
                 self.assertEqual(source['format']['tags'].get(key), value)
+            self.assertEqual([s.get('tags', {}).get('language') for s in source['streams'] if s['codec_type'] == 'audio'], ['eng', 'fra'])
 
             result = probe(render(create_plan(src, [SourceRange(0, 1000), SourceRange(2000, 3500)]), out)['format']['filename'])
             self.assertEqual(result['chapters'], [])
@@ -61,3 +62,20 @@ class OutputMetadataPolicyTests(unittest.TestCase):
             self.assertAlmostEqual(float(result['format']['duration']), 2.5, delta=.03)
             self.assertAlmostEqual(dominant_hz(out, 0), 440, delta=10)
             self.assertAlmostEqual(dominant_hz(out, 1), 880, delta=10)
+
+
+class OutputMetadataCommandTests(unittest.TestCase):
+    """The fixture alone cannot tell explicit exclusion from incidental loss, so check the command too."""
+
+    def test_render_command_disables_each_inherited_mapping_scope(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / 'source'; src.touch()
+            plan = create_plan(src, [SourceRange(0, 1000)])
+            metadata = {'streams': [
+                {'index': 0, 'codec_type': 'video', 'r_frame_rate': '30/1', 'avg_frame_rate': '30/1', 'start_time': '0', 'duration': '4'},
+                {'index': 1, 'codec_type': 'audio', 'start_time': '0', 'duration': '4'}]}
+            args = compile_render(plan, Path(d) / 'out.mp4', metadata)
+            pairs = list(zip(args, args[1:]))
+            for option in ('-map_metadata', '-map_metadata:s', '-map_chapters'):
+                self.assertIn((option, '-1'), pairs)
+            self.assertLess(args.index('-map_chapters'), len(args) - 1)  # output options precede the output path
