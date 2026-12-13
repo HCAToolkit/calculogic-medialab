@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 from calculogic_medialab.temporal import SourceRange
 from calculogic_medialab.editing import create_plan, EditPlan
@@ -33,8 +34,12 @@ class CoreTests(unittest.TestCase):
     def test_probe_value_parses_exactly_and_rejects_invalid(self):
         self.assertEqual(probe_value({'r': '30000/1001'}, 'r') * 1001, 30000)
         self.assertEqual(probe_value({}, 'start_time', '0'), 0)
-        for bad in ('0/0', 'N/A', ''):
-            with self.assertRaisesRegex(ValueError, 'invalid r metadata'):
+        self.assertEqual(probe_value({'r': '-0.021000'}, 'r'), Fraction(-21, 1000))
+        self.assertEqual(probe_value({'r': 30}, 'r'), 30)
+        malformed = ('0/0', '30/00', 'N/A', '', ' 30/1', '1e3', 'inf', 'nan', '1_000', '\u0663\u0660',
+                     True, False, 30.0, float('inf'), float('nan'), [], {}, ['30/1'])
+        for bad in malformed:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'invalid r metadata'):
                 probe_value({'index': 0, 'r': bad}, 'r')
         with self.assertRaisesRegex(ValueError, 'no r metadata'):
             probe_value({'index': 0}, 'r')

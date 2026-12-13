@@ -1,5 +1,6 @@
 """Inspect a local source without modifying it; owns source-file and probe-value validation."""
 import json
+import re
 import subprocess
 from fractions import Fraction
 from pathlib import Path
@@ -19,20 +20,31 @@ def inspect_media(source):
     return json.loads(result.stdout)
 
 
+# Accepted FFprobe value representations; see docs/ARCHITECTURE.md (media.py).
+# [0-9] rather than \d: only ASCII digits, as FFprobe emits.
+_RATIONAL = re.compile(r'[+-]?[0-9]+/[0-9]+')
+_DECIMAL = re.compile(r'[+-]?[0-9]+(?:\.[0-9]+)?')
+
+
 def probe_value(stream, field, default=None):
     """Parse an FFprobe rational or decimal field exactly.
 
-    Malformed or undefined values (for example '0/0' or 'N/A') raise ValueError
-    naming the field, so callers never see ZeroDivisionError from Fraction.
-    Well-formed does not mean eligible: callers apply their own constraints.
+    Accepts only rational ('30000/1001') or decimal ('-0.021000') strings and
+    non-bool ints. Anything else, including '0/0', 'N/A', floats and other
+    types, raises ValueError naming the field. Well-formed does not mean
+    eligible: callers apply their own constraints.
     """
     raw = stream.get(field, default)
+    where = f'Stream {stream.get("index", "?")}'
     if raw is None:
-        raise ValueError(f'Stream {stream.get("index", "?")} has no {field} metadata')
-    try:
+        raise ValueError(f'{where} has no {field} metadata')
+    if type(raw) is int:
         return Fraction(raw)
-    except (ValueError, ZeroDivisionError):
-        raise ValueError(f'Stream {stream.get("index", "?")} has invalid {field} metadata: {raw!r}') from None
+    if isinstance(raw, str) and _DECIMAL.fullmatch(raw):
+        return Fraction(raw)
+    if isinstance(raw, str) and _RATIONAL.fullmatch(raw) and int(raw.split('/')[1]) != 0:
+        return Fraction(raw)
+    raise ValueError(f'{where} has invalid {field} metadata: {raw!r}')
 
 
 def source_signature(source):
