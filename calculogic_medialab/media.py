@@ -26,16 +26,17 @@ _RATIONAL = re.compile(r'[+-]?[0-9]+/[0-9]+')
 _DECIMAL = re.compile(r'[+-]?[0-9]+(?:\.[0-9]+)?')
 
 
-def probe_value(stream, field, default=None):
+def probe_value(stream, field, default=None, *, label=None):
     """Parse an FFprobe rational or decimal field exactly.
 
     Accepts only rational ('30000/1001') or decimal ('-0.021000') strings and
     non-bool ints. Anything else, including '0/0', 'N/A', floats and other
-    types, raises ValueError naming the field. Well-formed does not mean
-    eligible: callers apply their own constraints.
+    types, raises ValueError naming the field and its owner (`label`, default
+    'Stream <index>'). Well-formed does not mean eligible: callers apply their
+    own constraints.
     """
     raw = stream.get(field, default)
-    where = f'Stream {stream.get("index", "?")}'
+    where = label or f'Stream {stream.get("index", "?")}'
     if raw is None:
         raise ValueError(f'{where} has no {field} metadata')
     if type(raw) is int:
