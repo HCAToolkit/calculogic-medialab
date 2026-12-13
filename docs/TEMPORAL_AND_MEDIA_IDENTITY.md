@@ -161,7 +161,7 @@ These are three distinct contracts. One generic mapping type does not carry all 
   - Many results in reverse: two sources overlap in a session (4.5).
 - At a cut, the half-open convention applies: an edited point on a cut belongs to the segment that **starts** there.
 - Mapping a range can return several fragments, each tagged with its segment, plus the parts with no image.
-- Composition (sample → source → session → edited → published) composes segment lists. Composing partial or many-valued relations gives a partial or many-valued relation, with segment provenance kept from each step.
+- Composition (sample → source → session → edited → output → published) composes segment lists. Composing partial or many-valued relations gives a partial or many-valued relation, with segment provenance kept from each step.
 - Domains need not share an origin, and no mapping is assumed to exist until a producer creates one.
 - Producers:
 
@@ -190,7 +190,7 @@ These are three distinct contracts. One generic mapping type does not carry all 
   - outward: cells `[0, 3)`, three frames.
 
   Inward on `[10 ms, 20 ms)` gives no eligible frames.
-- A frame reference (stream, index 1) states the boundary exactly with no rounding question.
+- A frame reference (stream, index 1) identifies the frame exactly, with no rounding question. Its exact presentation time depends on the grid or frame timestamp table that applies to the stream: here `1/30` s, only if a 30 fps grid applies.
 
 ### 4.2 Fractional rate, 30000/1001
 
@@ -258,7 +258,7 @@ This uses the keep ranges from the README quick start.
 
 ### 4.6 A published timeline with a platform-side trim
 
-- The output is 52 s long. In this example the current renderer justifies treating edited and output as the same timeline (edited → output is a translation by 0).
+- The output is 52 s long. This hypothetical case **assumes** that edited → output is the identity (a translation by 0). The current structural verifier checks stream types, frame count and duration only; it does not establish that mapping in general.
 - A platform trim removes output `[10 s, 15 s)`, so the published media is 47 s long:
   - output `[0 s, 10 s)` → published `[0 s, 10 s)` (p1);
   - output `[15 s, 52 s)` → published `[10 s, 47 s)` (p2);
@@ -398,7 +398,7 @@ The reviewer's recommendations from the PR #12 review are listed for the owner's
 Each needs its own issue, review and owner approval. The order follows the review's recommendation.
 
 1. **Transcript source validation fix (U11).** Reuse `media.resolve_source_file`, with a regression test. Independent of the identity design.
-2. **S5a — temporal value types.** Exact media time, frame rate, frame grid, conversion functions with named policies and explicit outcomes, and tests from section 4. Pure code; no schema or CLI change.
+2. **S5a — temporal value types (issue #16).** Exact media time, frame rate, frame grid, conversion functions with named policies and explicit outcomes, and tests from section 4. Pure code; no schema or CLI change.
 3. **S5b — renderer eligibility on the probed grid (O1).** Only if it establishes a real, reusable eligibility seam: the renderer checks plan ranges against the source's grid at compile time, keeping v1 behavior. No new plan version and no expansion of accepted frame rates.
 4. **S5c — shared identity for transcripts (O3).** Revision identity and evidence values and a transcript version that records them, without being forced to introduce a persistent registry or identifier scheme that no binding requires. Reads v1 without fabricating provenance.
 5. **S5d — read-only v1 projection.** A source → edited mapping derived from a v1 plan; projecting transcript segments onto the edited timeline, with explicit unmapped results and the binding limits stated. Needs no new identity storage.
