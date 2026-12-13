@@ -60,6 +60,13 @@ class CoreTests(unittest.TestCase):
             r = import_whisper_ndjson(n, f, 30000)
             self.assertEqual(r['segments'][0]['source_start_ms'], 65952)
             self.assertEqual(r['segments'][0]['source_end_ms'], 74952)
+            self.assertEqual(r['source'], str(f.resolve()))  # transcript v1 field unchanged for a regular file
+
+    def test_transcript_rejects_directory_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            n = Path(d) / 'input.whisper.ndjson'; n.write_text(json.dumps({'start': 0, 'end': 1000, 'text': 'synthetic'})+'\n')
+            with self.assertRaisesRegex(ValueError, 'Expected a media file'):
+                import_whisper_ndjson(n, d, 30000)
 
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg tools unavailable')
     def test_two_audio_tracks_and_frame_count(self):
