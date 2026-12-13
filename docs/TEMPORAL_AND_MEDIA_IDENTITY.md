@@ -47,7 +47,7 @@ The open review findings this addresses are O1 (a renderer restriction lives in 
 - Recognizer timestamps are treated as observations. Their accuracy is not verified by import (already stated in `ARCHITECTURE.md`).
 
 **Verified inconsistency:**
-- `import-transcript` accepts a directory as its source. It resolves the path with `Path.resolve(strict=True)` instead of `media.resolve_source_file`, so the regular-file rule that plans follow does not apply. Reproduced at `933ca81` and confirmed in review. Not fixed here (documentation-only slice); see section 9.
+- `import-transcript` accepts a directory as its source. It resolves the path with `Path.resolve(strict=True)` instead of `media.resolve_source_file`, so the regular-file rule that plans follow does not apply. Reproduced at `933ca81` and confirmed in review. Not fixed here (documentation-only slice); see section 9. Addressed by issue #14, which reuses `media.resolve_source_file`; the rest of this inventory remains as of `933ca81`.
 
 **Unverified risks:**
 - A transcript cannot detect that its source was edited, replaced or moved, because it records no revision evidence (O3).

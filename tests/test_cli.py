@@ -27,6 +27,16 @@ class CliErrorContractTests(unittest.TestCase):
             self.assertTrue(err.startswith('Media Lab: Expected a media file'), err)
             self.assertFalse(out.exists())
 
+    def test_import_transcript_with_directory_source_fails_cleanly(self):
+        with tempfile.TemporaryDirectory() as d:
+            ndjson = Path(d) / 'input.whisper.ndjson'
+            ndjson.write_text(json.dumps({'start': 0, 'end': 1000, 'text': 'synthetic'}) + '\n')
+            out = Path(d) / 'x.transcript.json'
+            code, _, err = run_cli('import-transcript', str(ndjson), d, '--sample-start-ms', '0', '--output', str(out))
+            self.assertEqual(code, 1)
+            self.assertTrue(err.startswith('Media Lab: Expected a media file'), err)
+            self.assertFalse(out.exists())
+
     def test_render_with_undefined_frame_rate_fails_cleanly(self):
         with tempfile.TemporaryDirectory() as d:
             src = Path(d) / 'source'; src.touch()
