@@ -14,3 +14,5 @@ work/
 *.vtt
 *.ndjson
 *.plan.json
+# Generated artifacts; see docs/ARCHITECTURE.md "Generated artifacts"
+*.transcript.json
