@@ -22,7 +22,7 @@ python -m calculogic_medialab render "$work\bootstrap.plan.json" "$work\bootstra
 Invoke-Item "$work\bootstrap-edited.mp4"
 ```
 
-Expected: 52 seconds, 1560 video frames, one audio track. Source-specific paths, plans and exports remain local: keep generated artifacts outside the repository (as `$work` does here) or in the ignored `work/` folder. See [generated artifacts](docs/ARCHITECTURE.md#generated-artifacts) for the recommended names. Output names cannot be reused without renaming or deliberately removing the old output yourself.
+Expected: 52 seconds, 1560 video frames, one audio track. Source-specific paths, plans and exports remain local: keep generated artifacts outside the repository (as `$work` does here) or in the ignored `work/` folder. See [generated artifacts](docs/ARCHITECTURE.md#generated-artifacts) for the recommended names. Output names cannot be reused without renaming or deliberately removing the old output yourself. During a render, a temporary staging file named like `.bootstrap-edited.partial-<random>.mp4` appears next to the output; it is removed automatically, but an abruptly killed process can leave one behind. Delete a leftover staging file once no FFmpeg process is still writing it; never edit or truncate it, because after a successful render it can share the published file's content. The output folder must be on a filesystem that supports hard links (for example NTFS, ext4 or APFS); on exFAT or FAT32 drives, rendering stops before it starts with an explicit error.
 
 Import the prior recognition result (the sample began 30 seconds into the source). Raw Whisper output saved earlier as `.json` is not covered by `.gitignore`: either rename it to `*.whisper.ndjson`, or keep it outside the repository and substitute its existing filename (for example `test-cpu.json`) in the command below:
 
@@ -42,3 +42,15 @@ The initial renderer reads the full source with a bounded graph. It is intention
 The owner also reported, in issue #1, a real-world 1080p render with the expected 52-second duration and 1,560 frames, and manual horizontal and vertical rendering experiments that passed playback review.
 
 None of this is a general frame-accuracy or A/V sync test, or a long-duration performance benchmark. Audio track content and order were checked only with synthetic tones, during the issue #1 review.
+
+## Publication verification (issue #8, PR #10)
+
+Commit `a49028a`, with `python -W error -m unittest discover -s tests -v` and synthetic `testsrc2` and `sine` sources only:
+
+- **Linux** (implementation environment, Python 3.13.18, FFmpeg 6.1.1, ext4): 46 tests passed. A real SIGINT during rendering left no output and no staging file. A SIGKILL left an orphaned staging file, which the surviving FFmpeg child kept writing until it finished; a retry to the same output name then succeeded. The reviewer's independent Linux run (Python 3.13.5, FFmpeg 7.1.5) is recorded in the PR #10 review.
+- **Windows** (owner run, Windows 11 Home, version 10.0.26300, build 26300; Python 3.13.13; FFmpeg 9.1, Gyan full build; NTFS):
+  - Tests: 46 run, 44 passed, 2 skipped, exit code 0. The two symbolic-link tests were skipped because creating symbolic links needs a privilege the account did not hold (`WinError 1314`), so destination symbolic-link refusal is not verified on Windows.
+  - Publication: a 3-second render exited 0 with 90 video frames, after FFmpeg wrote to a `.short.partial-<random>.mp4` staging file. A second render to the same name exited 1 with `Media Lab: <path>`, and the existing output's SHA-256 hash was unchanged. No staging file remained. A 59-second render (1770 frames) also published normally.
+  - Interruption: Ctrl+C during a 119-second 1080p render. FFmpeg reported `Exiting normally, received signal 2`; Media Lab raised `KeyboardInterrupt` while waiting for FFmpeg, and exited with `-1073741510` (`0xC000013A`). No output was published and no staging file remained. The signal arrived after FFmpeg had written all 3570 frames, during finalization, so this shows cleanup when an interruption comes before verification and publication; it does not show an interruption early in encoding.
+
+Not covered: filesystems without hard links (exFAT, FAT32), network drives, cloud-synchronized folders and macOS.
