@@ -5,10 +5,37 @@ from fractions import Fraction
 from pathlib import Path
 from . import publication
 from .media import inspect_media, probe_value, source_signature
+from .temporal import ConversionOutcome, FrameGrid, FrameRate, ms_to_seconds
+
+
+@dataclass(frozen=True)
+class EligibleRender:
+    """What render eligibility established for one plan and one probed source (docs/ARCHITECTURE.md,
+    rendering.py, temporal eligibility). Command construction and output expectations both read it."""
+    video_index: int
+    audio_indexes: tuple         # in source order
+    grid: FrameGrid              # probed video grid; no cell count, so no frame count is inferred
+    frame_ranges: tuple          # ((first, last), ...) half-open cell ranges, one per keep range
+
+
+def eligible_render(plan, metadata):
+    """Make every render eligibility decision. Checks and messages are the v1 ones, in v1 order."""
+    v, audio = _eligible_streams(plan, metadata)
+    # Origin 0 is the bootstrap convention: a nonzero start_time was rejected and a missing one defaults
+    # to zero. The rate is the probed one that passed the 30 fps check.
+    # Applying a grid is the existing CFR assumption: a nominal rate is evidence, not proof.
+    grid = FrameGrid(0, FrameRate(probe_value(v, 'r_frame_rate')))
+    frame_ranges = []
+    for r in plan.keep:
+        conversion = grid.cells_for(ms_to_seconds(r.start_ms), ms_to_seconds(r.end_ms))
+        if conversion.outcome is not ConversionOutcome.EXACT:  # unreachable for an edit plan v1
+            raise ValueError(f'Keep range {r.start_ms}-{r.end_ms} ms is not on the source frame grid')
+        frame_ranges.append(conversion.cells)
+    return EligibleRender(v['index'], tuple(a['index'] for a in audio), grid, tuple(frame_ranges))
 
 
 def _eligible_streams(plan, metadata):
-    """Select the bootstrap's video and audio streams and enforce render eligibility."""
+    """Select the bootstrap's video and audio streams and enforce the v1 stream checks."""
     streams = metadata['streams']
     video = [s for s in streams if s['codec_type'] == 'video' and not s.get('disposition', {}).get('attached_pic')]
     audio = [s for s in streams if s['codec_type'] == 'audio']
@@ -30,18 +57,18 @@ def _eligible_streams(plan, metadata):
 def compile_render(plan, output, metadata, *, replace_reserved_output=False):
     """Build the FFmpeg command. FFmpeg refuses existing outputs (-n) unless the output is a staging
     file this process reserved exclusively (replace_reserved_output=True, -y)."""
-    v, audio = _eligible_streams(plan, metadata)
+    eligible = eligible_render(plan, metadata)
     filters = []
     inputs = []
-    for i, r in enumerate(plan.keep):
-        start, end = r.frame_bounds_30()
-        filters.append(f"[0:{v['index']}]trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS[v{i}]")
+    for i, (r, (start, end)) in enumerate(zip(plan.keep, eligible.frame_ranges, strict=True)):
+        filters.append(f"[0:{eligible.video_index}]trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS[v{i}]")
         inputs.append(f'[v{i}]')
-        for j, a in enumerate(audio):
-            filters.append(f"[0:{a['index']}]atrim=start={r.start_ms/1000:.3f}:end={r.end_ms/1000:.3f},asetpts=PTS-STARTPTS[a{i}_{j}]")
+        for j, a in enumerate(eligible.audio_indexes):  # audio trim formatting is v1's, unchanged by S5b
+            filters.append(f"[0:{a}]atrim=start={r.start_ms/1000:.3f}:end={r.end_ms/1000:.3f},asetpts=PTS-STARTPTS[a{i}_{j}]")
             inputs.append(f'[a{i}_{j}]')
-    outputs = ['[vout]', *[f'[aout{j}]' for j in range(len(audio))]]
-    filters.append(''.join(inputs) + f'concat=n={len(plan.keep)}:v=1:a={len(audio)}' + ''.join(outputs))
+    audio_count = len(eligible.audio_indexes)
+    outputs = ['[vout]', *[f'[aout{j}]' for j in range(audio_count)]]
+    filters.append(''.join(inputs) + f'concat=n={len(plan.keep)}:v=1:a={audio_count}' + ''.join(outputs))
     args = ['ffmpeg', '-hide_banner', '-nostdin', '-y' if replace_reserved_output else '-n',
             '-i', plan.source, '-filter_complex', ';'.join(filters)]
     for label in outputs:
@@ -72,11 +99,11 @@ class OutputVerificationError(ValueError):
 
 
 def derive_output_expectations(plan, metadata):
-    v, audio = _eligible_streams(plan, metadata)
-    frames = sum(end - start for start, end in (r.frame_bounds_30() for r in plan.keep))
+    eligible = eligible_render(plan, metadata)
+    frames = sum(end - start for start, end in eligible.frame_ranges)
     return OutputExpectations(video_frames=frames, duration=Fraction(plan.duration_ms, 1000),
-                              frame_rate=probe_value(v, 'r_frame_rate'),
-                              stream_types=('video',) + ('audio',) * len(audio))
+                              frame_rate=eligible.grid.rate.value,
+                              stream_types=('video',) + ('audio',) * len(eligible.audio_indexes))
 
 
 def _exact_seconds(value):

@@ -285,6 +285,13 @@ class RenderLifecycleTests(unittest.TestCase):
         self.assertEqual(self.commands, [])
         self.assert_nothing_published_or_left()
 
+    def test_source_stream_without_index_fails_without_running_ffmpeg_or_leaving_staging(self):
+        probe = {'streams': [{k: v for k, v in s.items() if k != 'index'} for s in SOURCE_PROBE['streams']]}
+        with self.assertRaises(KeyError):
+            self.render(probe=lambda path: probe)
+        self.assertEqual(self.commands, [])
+        self.assert_nothing_published_or_left()
+
 
 @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg tools unavailable')
 class RealRenderPublicationTests(unittest.TestCase):
