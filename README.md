@@ -34,4 +34,11 @@ The initial renderer reads the full source with a bounded graph. It is intention
 
 ## Bootstrap verification
 
-`python -m unittest discover -s tests -v` passed all four tests in the Linux preparation environment (Python 3.13.5, FFmpeg available), including a synthetic two-audio-track render: 75 frames, 2.5 seconds within 30 ms, and two audio streams. This is not Windows verification, an audio-content identity test, or a long-duration performance benchmark.
+`python -m unittest discover -s tests -v` passed all four bootstrap tests on both platforms:
+
+- **Linux** (preparation environment, Python 3.13.5, FFmpeg available), including a synthetic two-audio-track render: 75 frames, 2.5 seconds within 30 ms, and two audio streams.
+- **Windows** (owner run, recorded in issue #1). The owner's PowerShell log for that session, cited in the PR #5 review, shows FFmpeg 9.1 (Gyan full build) and all four tests passing in 0.278 s. The Python version for that test run was not captured.
+
+The owner also reported, in issue #1, a real-world 1080p render with the expected 52-second duration and 1,560 frames, and manual horizontal and vertical rendering experiments that passed playback review.
+
+None of this is a general frame-accuracy or A/V sync test, or a long-duration performance benchmark. Audio track content and order were checked only with synthetic tones, during the issue #1 review.

@@ -1,15 +1,50 @@
-"""Inspect a local source without modifying it."""
+"""Inspect a local source without modifying it; owns source-file and probe-value validation."""
 import json
+import re
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 
 
-def inspect_media(source):
+def resolve_source_file(source):
+    """Resolve a media source path; the source must be an existing regular file."""
     path = Path(source).resolve(strict=True)
     if not path.is_file():
-        raise ValueError('Expected a file')
+        raise ValueError(f'Expected a media file, not a directory or special file: {path}')
+    return path
+
+
+def inspect_media(source):
+    path = resolve_source_file(source)
     result = subprocess.run(['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(path)], capture_output=True, text=True, check=True)
     return json.loads(result.stdout)
+
+
+# Accepted FFprobe value representations; see docs/ARCHITECTURE.md (media.py).
+# [0-9] rather than \d: only ASCII digits, as FFprobe emits.
+_RATIONAL = re.compile(r'[+-]?[0-9]+/[0-9]+')
+_DECIMAL = re.compile(r'[+-]?[0-9]+(?:\.[0-9]+)?')
+
+
+def probe_value(stream, field, default=None):
+    """Parse an FFprobe rational or decimal field exactly.
+
+    Accepts only rational ('30000/1001') or decimal ('-0.021000') strings and
+    non-bool ints. Anything else, including '0/0', 'N/A', floats and other
+    types, raises ValueError naming the field. Well-formed does not mean
+    eligible: callers apply their own constraints.
+    """
+    raw = stream.get(field, default)
+    where = f'Stream {stream.get("index", "?")}'
+    if raw is None:
+        raise ValueError(f'{where} has no {field} metadata')
+    if type(raw) is int:
+        return Fraction(raw)
+    if isinstance(raw, str) and _DECIMAL.fullmatch(raw):
+        return Fraction(raw)
+    if isinstance(raw, str) and _RATIONAL.fullmatch(raw) and int(raw.split('/')[1]) != 0:
+        return Fraction(raw)
+    raise ValueError(f'{where} has invalid {field} metadata: {raw!r}')
 
 
 def source_signature(source):

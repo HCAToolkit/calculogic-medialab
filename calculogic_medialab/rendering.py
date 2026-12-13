@@ -1,8 +1,7 @@
 """Compile bounded source ranges into an FFmpeg filter graph."""
 import subprocess
-from fractions import Fraction
 from pathlib import Path
-from .media import inspect_media, source_signature
+from .media import inspect_media, probe_value, source_signature
 
 
 def compile_render(plan, output, metadata):
@@ -12,14 +11,14 @@ def compile_render(plan, output, metadata):
     if len(video) != 1 or not audio:
         raise ValueError('Bootstrap requires one video stream and at least one audio stream')
     v = video[0]
-    if any(Fraction(v[key]) != 30 for key in ('r_frame_rate', 'avg_frame_rate')):
+    if any(probe_value(v, key) != 30 for key in ('r_frame_rate', 'avg_frame_rate')):
         raise ValueError('Bootstrap requires nominal 30 fps input')
-    if any(Fraction(s.get('start_time', '0')) != 0 for s in [v, *audio]):
+    if any(probe_value(s, 'start_time', '0') != 0 for s in [v, *audio]):
         raise ValueError('Nonzero stream start not supported by bootstrap')
     for s in [v, *audio]:
         if 'duration' not in s:
             raise ValueError('Stream duration missing; bootstrap requires explicit stream durations')
-        if Fraction(s['duration']) * 1000 < plan.keep[-1].end_ms:
+        if probe_value(s, 'duration') * 1000 < plan.keep[-1].end_ms:
             raise ValueError('Keep range exceeds stream duration')
     filters = []
     inputs = []
