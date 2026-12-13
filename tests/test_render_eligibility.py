@@ -3,13 +3,15 @@
 The characterization tests pin v1 behavior that S5b must preserve: compiled commands, output expectations,
 rejection messages and check order. Command construction and output expectations must agree on each case.
 """
+import dataclasses
 import tempfile
 import unittest
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 from calculogic_medialab.editing import create_plan
 from calculogic_medialab.rendering import compile_render, derive_output_expectations
-from calculogic_medialab.temporal import SourceRange
+from calculogic_medialab.temporal import FrameGrid, FrameRate, SourceRange
 
 
 def video(**changes):
@@ -129,6 +131,54 @@ class RenderEligibilityCharacterizationTests(unittest.TestCase):
                     else:
                         derive_output_expectations(self.plan, meta)
                 self.assertEqual(str(caught.exception), message)
+
+
+class EligibleRenderTests(unittest.TestCase):
+    """The renderer-owned eligibility result shared by command construction and output expectations."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        source = Path(self.tmp.name) / 'source'
+        source.touch()
+        self.plan = create_plan(source, [SourceRange(0, 1000), SourceRange(2000, 3500)])
+
+    def test_result_records_streams_probed_grid_and_exact_frame_ranges(self):
+        from calculogic_medialab.rendering import EligibleRender, eligible_render
+        result = eligible_render(self.plan, STANDARD)
+        self.assertEqual(result, EligibleRender(video_index=0, audio_indexes=(1, 2), grid=FrameGrid(0, FrameRate(30)),
+                                                frame_ranges=((0, 30), (60, 105))))
+
+    def test_grid_has_no_cell_count_inferred_from_rate_and_duration(self):
+        from calculogic_medialab.rendering import eligible_render
+        self.assertIsNone(eligible_render(self.plan, STANDARD).grid.cell_count)
+
+    def test_grid_rate_is_the_probed_rate(self):
+        from calculogic_medialab.rendering import eligible_render
+        result = eligible_render(self.plan, metadata(video(r_frame_rate='60/2'), audio(1)))
+        self.assertEqual(result.grid.rate, FrameRate(30))
+
+    def test_result_is_immutable(self):
+        from calculogic_medialab.rendering import eligible_render
+        result = eligible_render(self.plan, STANDARD)
+        self.assertIsInstance(result.audio_indexes, tuple)
+        self.assertIsInstance(result.frame_ranges, tuple)
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            result.frame_ranges = ()
+
+    def test_a_range_off_the_grid_is_rejected(self):
+        # Edit plan v1 cannot hold such a range; a duck-typed plan shows the check rejects instead of rounding.
+        from calculogic_medialab.rendering import eligible_render
+        with self.assertRaisesRegex(ValueError, 'not on the source frame grid'):
+            eligible_render(SimpleNamespace(keep=(SourceRange(0, 50),)), STANDARD)
+
+    def test_expectations_and_command_use_the_same_frame_ranges(self):
+        from calculogic_medialab.rendering import eligible_render
+        ranges = eligible_render(self.plan, STANDARD).frame_ranges
+        graph = compile_render(self.plan, Path('out.mp4'), STANDARD)[7]
+        for start, end in ranges:
+            self.assertIn(f'trim=start_frame={start}:end_frame={end}', graph)
+        self.assertEqual(derive_output_expectations(self.plan, STANDARD).video_frames, sum(e - s for s, e in ranges))
 
 
 if __name__ == '__main__':
