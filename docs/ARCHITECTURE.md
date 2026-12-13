@@ -1,0 +1,18 @@
+# Media Lab architecture
+
+## Current implementation reality (bootstrap)
+A dependency-light local CLI inspects media, creates explicit source-relative edit plans, renders a bounded single-source cut, and imports FFmpeg Whisper NDJSON observations. The plan is not an observation or a transcript. Original media is read only. No network calls, AI API calls, or MCP server are implemented.
+
+### Ownership and contracts
+- `media.py`: FFprobe inspection, stream metadata, external process boundary for probing.
+- `temporal.py`: integer-millisecond, half-open source ranges. Ranges have explicit source context through the plan, are sorted and non-overlapping, and must be on the 30 fps frame grid for this renderer. No rounding is implicit.
+- `editing.py`: versioned immutable plan data (source path and stat signature, keep ranges), validation and duration calculation. No FFmpeg command knowledge. Plan paths are machine-local and must not be committed.
+- `rendering.py`: compile and execute the bounded FFmpeg plan; re-probe source, reject stale source signature, restrict to one zero-start 30 fps video with zero-start audio, preserve all audio streams in their order. Exact frame alignment assumes CFR input; variable frame rate is outside this slice and reported rates alone cannot establish CFR. Audio stream roles and creative sync require playback checks. No data/timecode stream in outputs. Encode H.264 and AAC, no overwrite. A failed process can leave a partial output; it is not a successful render.
+- `transcription.py`: import observed segment-level millisecond timings from NDJSON; map them to source-relative time via explicit sample start and source path, preserving original text and sample timestamps. No invented word timestamps or automatic edits. Recognition accuracy is not verified by import.
+- `__main__.py`: CLI argument handling and composition, no domain logic. Local user is the trust boundary; do not expose this CLI as a remote service.
+
+## Target architecture (proposed, not current runtime truth)
+Independent asset/stream identity, multi-file session mapping, observation providers (speech, silence, VAD, alignment), edit policies, persistent edit revisions, composition, render jobs, output verification, CLI and MCP adapters. Project roots and authorized directories, bounded result pagination and explicit job cancellation precede remote integration. AI peer review is a separate optional integration, not a rendering dependency. No browser scraping.
+
+## Bootstrap limits
+Only one source per edit, 1–32 ordered keep intervals, 30 fps nominal input, H.264/AAC output, mono/stereo or other FFmpeg-supported audio layouts, no transitions, no vertical composition or direct transcription in CLI yet. Source signature (size + mtime) detects ordinary edits, not adversarial content changes. An input with incorrect nominal frame rate or variable timestamps needs a future frame-index verification path. The CLI is not a security sandbox. No public licensing decision is made.

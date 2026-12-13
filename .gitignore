@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+models/
+work/
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.bin
+*.srt
+*.vtt
+*.ndjson
+*.plan.json

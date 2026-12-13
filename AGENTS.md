@@ -1,0 +1,7 @@
+# Media Lab development guidelines (proposed bootstrap)
+
+The owner decides product scope, conventions adoption, licensing, merges and issue closure. Use current main, a bounded issue and a dedicated branch for subsequent work. Review substantial changes independently before merging. Document intended behavior in the owning contract or docs/ARCHITECTURE.md before implementing; record current implementation reality separately from target architecture. Keep tests and evidence with the change; record exact verification commands and outcomes.
+
+Apply general Calculogic principles: semantic ownership, concern purity, directional dependencies, deterministic organization, proportionate granularity, and comments that explain intent. The standalone HCAToolkit/calculogic-validator repository owns canonical conventions. Do not invent Python naming roles, structural addresses or UI NL skeleton adaptations here. Bootstrap filenames follow Python import conventions; this is a provisional consumer decision, not an approved canonical exception. Before adopting Validator, inspect the canonical docs at a selected pinned commit and document Python-specific applicability and gaps; do not claim enforcement until verified. Do not change another repository without authorization.
+
+Original footage is read only. No committed footage, transcripts, models, absolute personal paths, tokens, or machine-specific project data. Never expose arbitrary shell access or unrestricted file operations through MCP. Separate observations from edit decisions and preserve time-domain provenance.
