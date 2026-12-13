@@ -1,5 +1,8 @@
-"""Source-relative range contracts; see docs/ARCHITECTURE.md."""
+"""Source-relative range contracts and exact temporal values; see docs/ARCHITECTURE.md."""
+import math
 from dataclasses import dataclass
+from enum import Enum
+from fractions import Fraction
 
 @dataclass(frozen=True)
 class SourceRange:
@@ -20,3 +23,116 @@ class SourceRange:
         if any(t * 30 % 1000 for t in (self.start_ms, self.end_ms)):
             raise ValueError('Range must align to 30 fps frame grid (100 ms increments)')
         return self.start_ms * 30 // 1000, self.end_ms * 30 // 1000
+
+
+# Exact temporal values (issue #16, S5a). Contract: docs/ARCHITECTURE.md (temporal.py) and
+# docs/TEMPORAL_AND_MEDIA_IDENTITY.md sections 3.4-3.6. Pure values with no I/O; SourceRange above
+# and the v1 plan keep their own millisecond contract. Domain keys and mappings belong to S5d.
+
+def exact_seconds(value):
+    """Return value as an exact Fraction of seconds. Only int (not bool) and Fraction are accepted."""
+    if isinstance(value, Fraction) or (type(value) is int):
+        return Fraction(value)
+    raise ValueError(f'Expected exact seconds (int or Fraction), not {type(value).__name__}: {value!r}')
+
+
+def ms_to_seconds(ms):
+    if type(ms) is not int:
+        raise ValueError(f'Expected integer milliseconds, not {type(ms).__name__}: {ms!r}')
+    return Fraction(ms, 1000)
+
+
+def seconds_to_ms(seconds):
+    """Exact or fail: no millisecond rounding policy exists until a consumer needs one."""
+    ms = exact_seconds(seconds) * 1000
+    if ms.denominator != 1:
+        raise ValueError(f'{seconds} s is not a whole number of milliseconds')
+    return ms.numerator
+
+
+@dataclass(frozen=True)
+class FrameRate:
+    """A positive exact rate in cells per second. Nominal metadata is evidence, not proof of CFR."""
+    value: Fraction
+
+    def __post_init__(self):
+        value = exact_seconds(self.value)
+        if value <= 0:
+            raise ValueError(f'Expected a positive exact frame rate, not {self.value!r}')
+        object.__setattr__(self, 'value', value)
+
+
+class ConversionPolicy(Enum):
+    EXACT = 'exact'      # reject unless both ends are cell boundaries (the default)
+    INWARD = 'inward'    # whole cells inside the range only: ceil start, floor end
+    OUTWARD = 'outward'  # every cell the range touches: floor start, ceil end
+
+
+class ConversionOutcome(Enum):
+    EXACT = 'exact'
+    QUANTIZED = 'quantized'
+    NOT_ON_GRID = 'not_on_grid'
+    NO_ELIGIBLE_FRAMES = 'no_eligible_frames'
+    OUT_OF_BOUNDS = 'out_of_bounds'
+
+
+@dataclass(frozen=True)
+class CellConversion:
+    """Result of converting a time range to cells. `cells` and residuals are set only for
+    EXACT and QUANTIZED; a residual is the cell boundary time minus the requested time."""
+    requested_start: Fraction
+    requested_end: Fraction
+    policy: ConversionPolicy
+    outcome: ConversionOutcome
+    cells: tuple = None
+    start_residual: Fraction = None
+    end_residual: Fraction = None
+
+
+@dataclass(frozen=True)
+class FrameGrid:
+    """Uniform cells [origin + n/rate, origin + (n+1)/rate). A cell is mathematical: where a frame
+    would be on an ideal constant-rate stream, not evidence that a frame exists."""
+    origin: Fraction
+    rate: FrameRate
+    cell_count: int = None
+
+    def __post_init__(self):
+        object.__setattr__(self, 'origin', exact_seconds(self.origin))
+        if not isinstance(self.rate, FrameRate):
+            raise ValueError(f'Expected a FrameRate, not {type(self.rate).__name__}')
+        if self.cell_count is not None and (type(self.cell_count) is not int or self.cell_count < 0):
+            raise ValueError(f'Expected a non-negative integer cell count, not {self.cell_count!r}')
+
+    def _boundary(self, index):
+        return self.origin + index / self.rate.value
+
+    def time_of(self, index):
+        """Start time of cell `index`; index == cell_count is the end of the last cell."""
+        if type(index) is not int or index < 0 or (self.cell_count is not None and index > self.cell_count):
+            raise ValueError(f'Cell index out of bounds: {index!r}')
+        return self._boundary(index)
+
+    def cells_for(self, start, end, policy=ConversionPolicy.EXACT):
+        start, end = exact_seconds(start), exact_seconds(end)
+        if not start < end:
+            raise ValueError('Expected a nonempty half-open range')
+        if not isinstance(policy, ConversionPolicy):
+            raise ValueError(f'Expected a ConversionPolicy, not {policy!r}')
+        result = lambda outcome, **found: CellConversion(start, end, policy, outcome, **found)
+        if start < self.origin or (self.cell_count is not None and end > self._boundary(self.cell_count)):
+            return result(ConversionOutcome.OUT_OF_BOUNDS)
+        first, last = ((start - self.origin) * self.rate.value, (end - self.origin) * self.rate.value)
+        if policy is ConversionPolicy.EXACT:
+            if first.denominator != 1 or last.denominator != 1:
+                return result(ConversionOutcome.NOT_ON_GRID)
+            first, last = first.numerator, last.numerator
+        elif policy is ConversionPolicy.INWARD:
+            first, last = math.ceil(first), math.floor(last)
+        else:
+            first, last = math.floor(first), math.ceil(last)
+        if first >= last:
+            return result(ConversionOutcome.NO_ELIGIBLE_FRAMES)
+        residuals = (self._boundary(first) - start, self._boundary(last) - end)
+        outcome = ConversionOutcome.EXACT if residuals == (0, 0) else ConversionOutcome.QUANTIZED
+        return result(outcome, cells=(first, last), start_residual=residuals[0], end_residual=residuals[1])
