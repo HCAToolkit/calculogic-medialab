@@ -21,6 +21,7 @@ A dependency-light local CLI inspects media, creates explicit source-relative ed
       - the requested range is exact and nonempty, and the policy and outcome are the enum members;
       - `exact` and `quantized` carry cells as a tuple `(first, last)` of non-`bool` integers with `0 <= first < last`, and both residuals as exact values; the other outcomes carry neither;
       - `exact` has both residuals zero; `quantized` has a non-zero residual and the `inward` or `outward` policy, with residual signs matching it (`inward`: start ≥ 0, end ≤ 0; `outward`: start ≤ 0, end ≥ 0);
+      - the realized interval `[requested_start + start_residual, requested_end + end_residual)` has positive duration, and its duration divided by `last - first` is the implied cell width; each residual's magnitude is less than that width, because each policy picks the nearest boundary in its direction.
       - `not_on_grid` occurs only with `exact`, `no_eligible_frames` only with `inward`, and `out_of_bounds` with any policy.
 
       A consumer keeps the grid and the provenance that a result belongs to.
