@@ -11,6 +11,17 @@ A dependency-light local CLI inspects media, creates explicit source-relative ed
 - `transcription.py`: import observed segment-level millisecond timings from NDJSON; map them to source-relative time via explicit sample start and source path, preserving original text and sample timestamps. No invented word timestamps or automatic edits. Recognition accuracy is not verified by import.
 - `__main__.py`: CLI argument handling and composition, no domain logic. Local user is the trust boundary; do not expose this CLI as a remote service.
 
+## Generated artifacts
+Generated project data holds machine-local paths and, for transcripts, recognized speech. It must not be committed. The primary privacy boundary is storage location: keep generated artifacts outside the repository, or inside the ignored `work/` workspace at the repository root. Targeted `.gitignore` rules are an additional safeguard for the recommended names below, not the boundary itself. Outside an ignored workspace, a file saved under another name is not necessarily ignored, and ignore rules never protect files that are already tracked or added with `git add --force`.
+
+| Artifact | Recommended name | Producer |
+|---|---|---|
+| Edit plan | `*.plan.json` | `plan` command |
+| Normalized transcript (source-relative segments) | `*.transcript.json` | `import-transcript` command |
+| Raw Whisper observations (sample-relative NDJSON) | `*.whisper.ndjson` | FFmpeg `whisper` filter, outside Media Lab |
+
+These names are a project-level decision recorded on issue #1, not a canonical Calculogic Validator convention. They are recommended, not enforced: the CLI accepts any output name. Runtime suffix enforcement is a separate, undecided question.
+
 ## Target architecture (proposed, not current runtime truth)
 Independent asset/stream identity, multi-file session mapping, observation providers (speech, silence, VAD, alignment), edit policies, persistent edit revisions, composition, render jobs, output verification, CLI and MCP adapters. Project roots and authorized directories, bounded result pagination and explicit job cancellation precede remote integration. AI peer review is a separate optional integration, not a rendering dependency. No browser scraping.
 
