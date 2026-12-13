@@ -399,7 +399,7 @@ Each needs its own issue, review and owner approval. The order follows the revie
 
 1. **Transcript source validation fix (U11).** Reuse `media.resolve_source_file`, with a regression test. Independent of the identity design.
 2. **S5a — temporal value types (issue #16).** Exact media time, frame rate, frame grid, conversion functions with named policies and explicit outcomes, and tests from section 4. Pure code; no schema or CLI change.
-3. **S5b — renderer eligibility on the probed grid (O1).** Only if it establishes a real, reusable eligibility seam: the renderer checks plan ranges against the source's grid at compile time, keeping v1 behavior. No new plan version and no expansion of accepted frame rates.
+3. **S5b — renderer eligibility on the probed grid (O1; issue #18).** Only if it establishes a real, reusable eligibility seam: the renderer checks plan ranges against the source's grid at compile time, keeping v1 behavior. No new plan version and no expansion of accepted frame rates.
 4. **S5c — shared identity for transcripts (O3).** Revision identity and evidence values and a transcript version that records them, without being forced to introduce a persistent registry or identifier scheme that no binding requires. Reads v1 without fabricating provenance.
 5. **S5d — read-only v1 projection.** A source → edited mapping derived from a v1 plan; projecting transcript segments onto the edited timeline, with explicit unmapped results and the binding limits stated. Needs no new identity storage.
 
