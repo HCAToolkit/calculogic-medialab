@@ -1,0 +1,194 @@
+"""Publication contract (docs/ARCHITECTURE.md, publication.py) and the staged render lifecycle (issue #8 PR 2)."""
+import errno
+import shutil
+import subprocess
+import tempfile
+import unittest
+import warnings
+from pathlib import Path
+from unittest import mock
+from calculogic_medialab import publication, rendering
+from calculogic_medialab.editing import create_plan
+from calculogic_medialab.publication import PublicationUnsupportedError, check_capability, discard, publish, reserve_staging
+from calculogic_medialab.rendering import OutputVerificationError, render
+from calculogic_medialab.temporal import SourceRange
+
+
+class UnsupportedMechanism:
+    """Stands in for a filesystem without hard links (for example exFAT)."""
+    name = 'unsupported'
+
+    def link(self, source, destination):
+        raise OSError(errno.EPERM, 'Operation not permitted')
+
+
+def names(directory):
+    return sorted(p.name for p in Path(directory).iterdir())
+
+
+class PublicationContractTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, self.dir)
+        self.dest = self.dir / 'result.mp4'
+
+    def test_staging_is_a_unique_reserved_sibling_keeping_the_extension(self):
+        a, b = reserve_staging(self.dest), reserve_staging(self.dest)
+        self.assertNotEqual(a, b)
+        for staged in (a, b):
+            self.assertEqual(staged.parent, self.dir)
+            self.assertRegex(staged.name, r'^\.result\.partial-[0-9a-f]{12}\.mp4$')
+            self.assertEqual(staged.stat().st_size, 0)
+
+    def test_preflight_passes_and_leaves_nothing_behind(self):
+        check_capability(self.dest)
+        self.assertEqual(names(self.dir), [])
+
+    def test_preflight_fails_explicitly_when_unsupported_and_cleans_up(self):
+        with self.assertRaisesRegex(PublicationUnsupportedError, 'unsupported publication is not supported'):
+            check_capability(self.dest, UnsupportedMechanism())
+        self.assertEqual(names(self.dir), [])
+
+    def test_preflight_refuses_an_existing_destination(self):
+        self.dest.write_bytes(b'existing')
+        with self.assertRaises(FileExistsError):
+            check_capability(self.dest)
+
+    def test_publish_moves_content_and_removes_staging_name(self):
+        staged = reserve_staging(self.dest); staged.write_bytes(b'verified')
+        publish(staged, self.dest)
+        self.assertEqual(self.dest.read_bytes(), b'verified')
+        self.assertEqual(names(self.dir), ['result.mp4'])
+
+    def test_publish_never_overwrites_an_existing_destination(self):
+        self.dest.write_bytes(b'existing')
+        staged = reserve_staging(self.dest); staged.write_bytes(b'new')
+        with self.assertRaises(FileExistsError):
+            publish(staged, self.dest)
+        self.assertEqual(self.dest.read_bytes(), b'existing')
+        self.assertTrue(staged.exists())  # left for the caller's discard()
+
+    def test_publish_does_not_fall_back_when_the_mechanism_fails(self):
+        staged = reserve_staging(self.dest); staged.write_bytes(b'new')
+        with self.assertRaises(PublicationUnsupportedError):
+            publish(staged, self.dest, UnsupportedMechanism())
+        self.assertFalse(self.dest.exists())
+
+    def test_cleanup_failure_after_publication_warns_but_publication_succeeds(self):
+        staged = reserve_staging(self.dest); staged.write_bytes(b'verified')
+        with mock.patch.object(publication, '_remove', return_value=OSError(errno.EACCES, 'denied')), \
+                warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            publish(staged, self.dest)
+        self.assertEqual(self.dest.read_bytes(), b'verified')
+        self.assertTrue(any(issubclass(w.category, RuntimeWarning) and 'safe to delete' in str(w.message) for w in caught))
+
+    def test_discard_removes_staging_and_tolerates_absence(self):
+        staged = reserve_staging(self.dest)
+        discard(staged); discard(staged)
+        self.assertEqual(names(self.dir), [])
+
+
+SOURCE_PROBE = {'streams': [
+    {'index': 0, 'codec_type': 'video', 'r_frame_rate': '30/1', 'avg_frame_rate': '30/1', 'start_time': '0', 'duration': '4'},
+    {'index': 1, 'codec_type': 'audio', 'start_time': '0', 'duration': '4'}]}
+
+
+def good_output_probe(path):
+    return {'streams': [{'index': 0, 'codec_type': 'video', 'nb_frames': '75'}, {'index': 1, 'codec_type': 'audio'}],
+            'format': {'filename': str(path), 'duration': '2.500000'}}
+
+
+class RenderLifecycleTests(unittest.TestCase):
+    """Lifecycle with FFmpeg and ffprobe substituted, so each failure point runs on any machine."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, self.dir)
+        source = self.dir / 'source.mp4'; source.write_bytes(b'synthetic source')
+        self.plan = create_plan(source, [SourceRange(0, 1000), SourceRange(2000, 3500)])
+        self.out = self.dir / 'out.mp4'
+        self.commands = []
+
+    def fake_ffmpeg(self, effect=None):
+        def run(args, check):
+            self.commands.append(args)
+            Path(args[-1]).write_bytes(b'rendered')  # FFmpeg writes only to the staging path it is given
+            if effect:
+                effect()
+        return run
+
+    def probe(self, output_probe=good_output_probe):
+        return lambda path: SOURCE_PROBE if Path(path) == Path(self.plan.source) else output_probe(path)
+
+    def render(self, ffmpeg=None, probe=None, **kwargs):
+        with mock.patch.object(rendering.subprocess, 'run', side_effect=ffmpeg or self.fake_ffmpeg()), \
+                mock.patch.object(rendering, 'inspect_media', side_effect=probe or self.probe()):
+            return render(self.plan, self.out, **kwargs)
+
+    def assert_nothing_published_or_left(self):
+        self.assertFalse(self.out.exists())
+        self.assertEqual(names(self.dir), ['source.mp4'])
+
+    def test_success_publishes_verified_output_and_reports_the_final_path(self):
+        result = self.render()
+        self.assertEqual(self.out.read_bytes(), b'rendered')
+        self.assertEqual(result['format']['filename'], str(self.out.resolve()))
+        self.assertEqual(names(self.dir), ['out.mp4', 'source.mp4'])
+        staged = Path(self.commands[0][-1])
+        self.assertRegex(staged.name, r'^\.out\.partial-[0-9a-f]{12}\.mp4$')
+        self.assertIn('-y', self.commands[0]); self.assertNotIn('-n', self.commands[0])
+
+    def test_render_failure_cleans_up(self):
+        def fail():
+            raise subprocess.CalledProcessError(1, 'ffmpeg')
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.render(ffmpeg=self.fake_ffmpeg(fail))
+        self.assert_nothing_published_or_left()
+
+    def test_verification_failure_cleans_up(self):
+        bad = lambda path: {**good_output_probe(path), 'streams': [{'index': 0, 'codec_type': 'video', 'nb_frames': '1'}]}
+        with self.assertRaises(OutputVerificationError):
+            self.render(probe=self.probe(bad))
+        self.assert_nothing_published_or_left()
+
+    def test_interruption_cleans_up(self):
+        def interrupt():
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.render(ffmpeg=self.fake_ffmpeg(interrupt))
+        self.assert_nothing_published_or_left()
+
+    def test_destination_appearing_after_preflight_is_left_untouched(self):
+        def competing_writer():
+            self.out.write_bytes(b'someone else')
+        with self.assertRaises(FileExistsError):
+            self.render(ffmpeg=self.fake_ffmpeg(competing_writer))
+        self.assertEqual(self.out.read_bytes(), b'someone else')
+        self.assertEqual(names(self.dir), ['out.mp4', 'source.mp4'])
+
+    def test_unsupported_publication_fails_before_rendering(self):
+        with self.assertRaises(PublicationUnsupportedError):
+            self.render(publication_mechanism=UnsupportedMechanism())
+        self.assertEqual(self.commands, [])
+        self.assert_nothing_published_or_left()
+
+    def test_ineligible_source_fails_before_preflight_or_staging(self):
+        with self.assertRaisesRegex(ValueError, 'one video stream'):
+            self.render(probe=lambda path: {'streams': []})
+        self.assertEqual(self.commands, [])
+        self.assert_nothing_published_or_left()
+
+
+@unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg tools unavailable')
+class RealRenderPublicationTests(unittest.TestCase):
+    def test_real_render_publishes_and_leaves_no_staging_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, out = Path(d) / 'source.mp4', Path(d) / 'out.mp4'
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=30', '-f', 'lavfi',
+                            '-i', 'sine=frequency=440:sample_rate=48000', '-t', '4', '-c:v', 'libx264', '-c:a', 'aac', str(src)],
+                           check=True)
+            result = render(create_plan(src, [SourceRange(0, 1000), SourceRange(2000, 3500)]), out)
+            self.assertEqual(result['format']['filename'], str(out.resolve()))
+            self.assertEqual(names(d), ['out.mp4', 'source.mp4'])
+            with self.assertRaises(FileExistsError):
+                render(create_plan(src, [SourceRange(0, 1000)]), out)
+            self.assertEqual(names(d), ['out.mp4', 'source.mp4'])

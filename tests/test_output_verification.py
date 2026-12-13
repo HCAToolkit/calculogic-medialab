@@ -113,18 +113,19 @@ class RenderVerificationIntegrationTests(unittest.TestCase):
             result = render(self._source(d), Path(d) / 'out.mp4')
             self.assertEqual([s['codec_type'] for s in result['streams']], ['video', 'audio'])
 
-    def test_failed_verification_raises_and_leaves_output_in_place(self):
-        # Intermediate slice (issue #8 PR 1): no staging yet, so the unverified file remains; PR 2 changes this.
+    def test_failed_verification_raises_and_never_publishes(self):
+        # Issue #8 PR 2: verification happens on the staging file, so a failing output never reaches out.
         with tempfile.TemporaryDirectory() as d:
             plan, out = self._source(d), Path(d) / 'out.mp4'
             real = rendering.inspect_media
 
             def tampered(path):
                 probe = real(path)
-                if Path(path) == out.resolve():
+                if Path(path) != Path(plan.source):
                     probe['streams'][0]['nb_frames'] = '1'
                 return probe
             with mock.patch.object(rendering, 'inspect_media', side_effect=tampered):
                 with self.assertRaisesRegex(OutputVerificationError, 'video frames 1 != expected 75'):
                     render(plan, out)
-            self.assertTrue(out.exists())
+            self.assertFalse(out.exists())
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ['source.mp4'])

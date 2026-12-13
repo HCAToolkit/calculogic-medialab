@@ -3,6 +3,7 @@ import subprocess
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+from . import publication
 from .media import inspect_media, probe_value, source_signature
 
 
@@ -26,7 +27,9 @@ def _eligible_streams(plan, metadata):
     return v, audio
 
 
-def compile_render(plan, output, metadata):
+def compile_render(plan, output, metadata, *, replace_reserved_output=False):
+    """Build the FFmpeg command. FFmpeg refuses existing outputs (-n) unless the output is a staging
+    file this process reserved exclusively (replace_reserved_output=True, -y)."""
     v, audio = _eligible_streams(plan, metadata)
     filters = []
     inputs = []
@@ -39,7 +42,8 @@ def compile_render(plan, output, metadata):
             inputs.append(f'[a{i}_{j}]')
     outputs = ['[vout]', *[f'[aout{j}]' for j in range(len(audio))]]
     filters.append(''.join(inputs) + f'concat=n={len(plan.keep)}:v=1:a={len(audio)}' + ''.join(outputs))
-    args = ['ffmpeg', '-hide_banner', '-nostdin', '-n', '-i', plan.source, '-filter_complex', ';'.join(filters)]
+    args = ['ffmpeg', '-hide_banner', '-nostdin', '-y' if replace_reserved_output else '-n',
+            '-i', plan.source, '-filter_complex', ';'.join(filters)]
     for label in outputs:
         args += ['-map', label]
     # Output metadata policy (docs/ARCHITECTURE.md): source chapters are in the source time domain and
@@ -123,7 +127,13 @@ def verify_output(expectations, output_probe):
         raise OutputVerificationError(mismatches)
 
 
-def render(plan, output):
+def render(plan, output, *, publication_mechanism=publication.HARD_LINK):
+    """Render, verify and publish without overwriting; only verified output reaches `output`.
+
+    Lifecycle (docs/ARCHITECTURE.md): eligibility and expectations, then the publication capability
+    preflight, then FFmpeg into a reserved staging file, probe, verify and publish. Any failure or
+    handled interruption removes the staging file and re-raises; `output` is never created or changed.
+    """
     target = Path(output).resolve()
     if target.suffix.lower() != '.mp4':
         raise ValueError('Bootstrap renders MP4 only')
@@ -133,8 +143,16 @@ def render(plan, output):
         raise ValueError('Source signature changed since plan creation')
     metadata = inspect_media(plan.source)
     expectations = derive_output_expectations(plan, metadata)
-    subprocess.run(compile_render(plan, target, metadata), check=True)
-    # Not yet safe publication (issue #8, PR 2): a failing output stays at target and this raises.
-    result = inspect_media(target)
-    verify_output(expectations, result)
+    publication.check_capability(target, publication_mechanism)
+    staged = publication.reserve_staging(target)
+    try:
+        subprocess.run(compile_render(plan, staged, metadata, replace_reserved_output=True), check=True)
+        result = inspect_media(staged)
+        verify_output(expectations, result)
+        publication.publish(staged, target, publication_mechanism)
+    except BaseException:  # includes KeyboardInterrupt: the staging file is ours to remove
+        publication.discard(staged)
+        raise
+    # Publication links rather than copies, so the verified probe describes the published file.
+    result['format']['filename'] = str(target)
     return result
