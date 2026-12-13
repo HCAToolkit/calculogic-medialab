@@ -132,12 +132,13 @@ def render(plan, output, *, publication_mechanism=publication.HARD_LINK):
 
     Lifecycle (docs/ARCHITECTURE.md): eligibility and expectations, then the publication capability
     preflight, then FFmpeg into a reserved staging file, probe, verify and publish. Any failure or
-    handled interruption removes the staging file and re-raises; `output` is never created or changed.
+    handled interruption before the commit point (the successful publication link) removes the staging
+    file and re-raises without creating `output`; after it, `output` holds the verified file and stays.
     """
-    target = Path(output).resolve()
+    target = publication.destination_path(output)  # folder resolved; the final name is never followed
     if target.suffix.lower() != '.mp4':
         raise ValueError('Bootstrap renders MP4 only')
-    if target.exists():
+    if publication.entry_exists(target):
         raise FileExistsError(str(target))
     if source_signature(plan.source) != {'size_bytes': plan.size_bytes, 'mtime_ns': plan.mtime_ns}:
         raise ValueError('Source signature changed since plan creation')
@@ -149,9 +150,9 @@ def render(plan, output, *, publication_mechanism=publication.HARD_LINK):
         subprocess.run(compile_render(plan, staged, metadata, replace_reserved_output=True), check=True)
         result = inspect_media(staged)
         verify_output(expectations, result)
-        publication.publish(staged, target, publication_mechanism)
-    except BaseException:  # includes KeyboardInterrupt: the staging file is ours to remove
-        publication.discard(staged)
+        publication.publish(staged, target, publication_mechanism)  # commit point inside: the link
+    except BaseException:  # includes KeyboardInterrupt; the staging name is ours, the destination is not
+        publication.discard(staged)  # never raises, so the original error is what propagates
         raise
     # Publication links rather than copies, so the verified probe describes the published file.
     result['format']['filename'] = str(target)

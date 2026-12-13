@@ -1,5 +1,6 @@
 """Publication contract (docs/ARCHITECTURE.md, publication.py) and the staged render lifecycle (issue #8 PR 2)."""
 import errno
+import os
 import shutil
 import subprocess
 import tempfile
@@ -20,6 +21,29 @@ class UnsupportedMechanism:
 
     def link(self, source, destination):
         raise OSError(errno.EPERM, 'Operation not permitted')
+
+
+class SquattingMechanism:
+    """Hard link whose first link name is already taken by a file this invocation did not create."""
+    name = 'hard link'
+
+    def __init__(self):
+        self.squatted = None
+
+    def link(self, source, destination):
+        if self.squatted is None:
+            self.squatted = Path(destination); self.squatted.write_bytes(b'not ours')
+        os.link(source, destination)
+
+
+class InterruptAfterCommit:
+    """Links successfully, then the process is interrupted before cleanup."""
+    name = 'hard link'
+
+    def link(self, source, destination):
+        os.link(source, destination)
+        if not Path(destination).name.startswith('.'):  # the real destination, not the preflight probe
+            raise KeyboardInterrupt
 
 
 def names(directory):
@@ -73,14 +97,36 @@ class PublicationContractTests(unittest.TestCase):
             publish(staged, self.dest, UnsupportedMechanism())
         self.assertFalse(self.dest.exists())
 
-    def test_cleanup_failure_after_publication_warns_but_publication_succeeds(self):
+    def test_cleanup_failure_after_publication_is_reported_but_publication_stands(self):
         staged = reserve_staging(self.dest); staged.write_bytes(b'verified')
         with mock.patch.object(publication, '_remove', return_value=OSError(errno.EACCES, 'denied')), \
-                warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter('always')
-            publish(staged, self.dest)
+                warnings.catch_warnings(), self.assertLogs('calculogic_medialab.publication', 'WARNING') as logs:
+            warnings.simplefilter('error')  # P2: warning configuration must not change the outcome
+            outcome = publish(staged, self.dest)
         self.assertEqual(self.dest.read_bytes(), b'verified')
-        self.assertTrue(any(issubclass(w.category, RuntimeWarning) and 'safe to delete' in str(w.message) for w in caught))
+        self.assertEqual(outcome.destination, self.dest)
+        self.assertEqual(outcome.leftover_staging, staged)
+        self.assertIn('safe to delete', logs.output[0])
+
+    def test_preflight_never_removes_a_link_name_it_did_not_create(self):
+        squatter = SquattingMechanism()
+        check_capability(self.dest, squatter)  # retries a fresh link name and succeeds
+        self.assertEqual(squatter.squatted.read_bytes(), b'not ours')
+        self.assertEqual(names(self.dir), [squatter.squatted.name])
+
+    def test_existing_destination_entries_including_links_are_refused(self):
+        other = self.dir / 'other.mp4'
+        try:
+            self.dest.symlink_to(other)  # dangling link named as the output
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f'symbolic links unavailable: {exc}')
+        with self.assertRaises(FileExistsError):
+            check_capability(self.dest)
+        staged = reserve_staging(self.dest); staged.write_bytes(b'new')
+        with self.assertRaises(FileExistsError):
+            publish(staged, self.dest)
+        self.assertFalse(other.exists())
+        self.assertTrue(self.dest.is_symlink())
 
     def test_discard_removes_staging_and_tolerates_absence(self):
         staged = reserve_staging(self.dest)
@@ -163,6 +209,34 @@ class RenderLifecycleTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.render(ffmpeg=self.fake_ffmpeg(competing_writer))
         self.assertEqual(self.out.read_bytes(), b'someone else')
+        self.assertEqual(names(self.dir), ['out.mp4', 'source.mp4'])
+
+    def test_cleanup_failure_never_replaces_the_original_error(self):
+        def fail():
+            raise subprocess.CalledProcessError(1, 'ffmpeg')
+        with mock.patch.object(publication, '_remove', return_value=OSError(errno.EACCES, 'denied')), \
+                warnings.catch_warnings(), self.assertLogs('calculogic_medialab.publication', 'WARNING'):
+            warnings.simplefilter('error')
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.render(ffmpeg=self.fake_ffmpeg(fail))
+        self.assertFalse(self.out.exists())
+
+    def test_symlink_named_as_output_is_refused_and_not_followed(self):
+        other = self.dir / 'other.mp4'
+        try:
+            self.out.symlink_to(other)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f'symbolic links unavailable: {exc}')
+        with self.assertRaises(FileExistsError):
+            self.render()
+        self.assertFalse(other.exists())
+        self.assertTrue(self.out.is_symlink())
+        self.assertEqual(self.commands, [])
+
+    def test_interruption_after_commit_point_keeps_the_published_output(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.render(publication_mechanism=InterruptAfterCommit())
+        self.assertEqual(self.out.read_bytes(), b'rendered')
         self.assertEqual(names(self.dir), ['out.mp4', 'source.mp4'])
 
     def test_unsupported_publication_fails_before_rendering(self):
