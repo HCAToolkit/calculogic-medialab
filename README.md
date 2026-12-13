@@ -22,7 +22,7 @@ python -m calculogic_medialab render "$work\bootstrap.plan.json" "$work\bootstra
 Invoke-Item "$work\bootstrap-edited.mp4"
 ```
 
-Expected: 52 seconds, 1560 video frames, one audio track. Source-specific paths, plans and exports remain local: keep generated artifacts outside the repository (as `$work` does here) or in the ignored `work/` folder. See [generated artifacts](docs/ARCHITECTURE.md#generated-artifacts) for the recommended names. Output names cannot be reused without renaming or deliberately removing the old output yourself.
+Expected: 52 seconds, 1560 video frames, one audio track. Source-specific paths, plans and exports remain local: keep generated artifacts outside the repository (as `$work` does here) or in the ignored `work/` folder. See [generated artifacts](docs/ARCHITECTURE.md#generated-artifacts) for the recommended names. Output names cannot be reused without renaming or deliberately removing the old output yourself. During a render, a temporary staging file named like `.bootstrap-edited.partial-<random>.mp4` appears next to the output; it is removed automatically, but an abruptly killed process can leave one behind, and it is safe to delete. The output folder must be on a filesystem that supports hard links (for example NTFS, ext4 or APFS); on exFAT or FAT32 drives, rendering stops before it starts with an explicit error.
 
 Import the prior recognition result (the sample began 30 seconds into the source). Raw Whisper output saved earlier as `.json` is not covered by `.gitignore`: either rename it to `*.whisper.ndjson`, or keep it outside the repository and substitute its existing filename (for example `test-cpu.json`) in the command below:
 
