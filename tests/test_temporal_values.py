@@ -216,6 +216,24 @@ class ConversionResultInvariantTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=changes):
                 self.build(**changes)
 
+    def test_realized_interval_is_nonempty_and_residuals_are_under_one_cell(self):
+        cases = (
+            dict(requested_start=0, requested_end=1, policy=P.INWARD, cells=(1, 2),          # reversed: [3/4, 1/4)
+                 start_residual=F(3, 4), end_residual=F(-3, 4)),
+            dict(requested_start=0, requested_end=1, policy=P.INWARD, cells=(1, 2),          # empty: [1/2, 1/2)
+                 start_residual=F(1, 2), end_residual=F(-1, 2)),
+            dict(requested_start=0, requested_end=3, policy=P.INWARD, cells=(1, 3),          # implied width 1
+                 start_residual=F(1), end_residual=F(0)),
+            dict(requested_start=1, requested_end=2, policy=P.OUTWARD, cells=(0, 2),         # implied width 1
+                 start_residual=F(-1), end_residual=F(0)),
+        )
+        for changes in cases:
+            with self.assertRaises(ValueError, msg=changes):
+                self.build(**changes)
+        # Just under one cell is the largest residual a policy can produce.
+        self.build(requested_start=F(1, 1000), requested_end=1, policy=P.INWARD, outcome=O.QUANTIZED,
+                   cells=(1, 30), start_residual=F(1, 30) - F(1, 1000), end_residual=F(0))
+
     def test_failed_outcomes_carry_no_payload_and_match_their_policy(self):
         failed = dict(cells=None, start_residual=None, end_residual=None)
         for outcome, policy in ((O.NOT_ON_GRID, P.INWARD), (O.NOT_ON_GRID, P.OUTWARD),

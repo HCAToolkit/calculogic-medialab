@@ -134,6 +134,13 @@ class CellConversion:
             raise ValueError('quantized outcome needs a non-zero residual')
         if start_residual * signs[0] < 0 or end_residual * signs[1] < 0:
             raise ValueError(f'Residual signs do not match the {self.policy.value} policy')
+        # The realized interval and the uniform cell width it implies come from the result alone.
+        realized = (end + end_residual) - (start + start_residual)
+        if realized <= 0:
+            raise ValueError('Realized interval must be nonempty')
+        cell_width = realized / (cells[1] - cells[0])
+        if abs(start_residual) >= cell_width or abs(end_residual) >= cell_width:
+            raise ValueError('A residual must be smaller than one cell: the policy picks the nearest boundary')
 
 
 @dataclass(frozen=True)
@@ -155,7 +162,8 @@ class FrameGrid:
         return self.origin + index / self.rate.value
 
     def time_of(self, index):
-        """Start time of cell `index`; index == cell_count is the end of the last cell."""
+        """Time of boundary `index`, from 0 to cell_count (the end of the last cell, or the origin of a
+        zero-cell grid). A boundary is mathematical; it does not assert that a frame is present."""
         if type(index) is not int or index < 0 or (self.cell_count is not None and index > self.cell_count):
             raise ValueError(f'Cell index out of bounds: {index!r}')
         return self._boundary(index)
