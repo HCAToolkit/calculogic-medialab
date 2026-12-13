@@ -16,33 +16,40 @@ The open review findings this addresses are O1 (a renderer restriction lives in 
 |---|---|---|
 | `SourceRange` | `temporal.py` | Half-open interval `[start_ms, end_ms)` of Python `int` milliseconds (not `bool`), `0 <= start_ms < end_ms`. `frame_bounds_30()` accepts only endpoints where `ms * 30` is a multiple of 1000, which for integers means multiples of 100 ms, and returns frame indices `ms * 30 // 1000`. |
 | Edit plan v1 | `editing.py` | `version: 1`, `time_domain: "source_ms"`, 1 to 32 keep ranges, ordered and non-overlapping (adjacent ranges are allowed). Plan validation calls `frame_bounds_30()` on every range, so the 30 fps renderer grid is part of the serialized v1 contract. |
-| Render graph | `rendering.py` | Video is cut by frame index (`trim=start_frame:end_frame`, from `frame_bounds_30()`). Audio is cut by time (`atrim=start:end`, seconds printed as `ms/1000` to three decimals, which is exact for integer milliseconds). Each piece is reset to zero (`setpts`/`asetpts`) and concatenated. |
+| Render graph | `rendering.py` | Video is cut by frame index (`trim=start_frame:end_frame`, from `frame_bounds_30()`). Audio is cut by time (`atrim=start:end`). The seconds are computed by floating-point division `ms/1000` and printed to three decimals. For realistic durations this prints the exact decimal, but it is not exact arithmetic: at extreme values it prints the wrong value (`90071992547409100` ms prints as `90071992547409.094`). Each piece is reset to zero (`setpts`/`asetpts`) and concatenated. |
 | Render eligibility | `rendering.py` | One video stream that is not an attached picture, at least one audio stream; `r_frame_rate` and `avg_frame_rate` exactly 30; `start_time` 0 for every used stream (a missing value counts as 0); explicit stream durations at least as long as the last keep range. |
-| Output expectations | `rendering.py` | Exact frame count (sum of frame bounds), duration `Fraction(plan.duration_ms, 1000)`, tolerance one output frame. |
+| Output expectations | `rendering.py` | An exact expected frame count (sum of frame bounds), compared with the **container-reported** `nb_frames`; duration `Fraction(plan.duration_ms, 1000)` with a one-output-frame tolerance. |
+| FFprobe values | `media.py` | `probe_value` parses rational and decimal strings exactly into `Fraction`. It accepts non-reduced fractions and normalizes them (`60/2` becomes 30); it rejects a zero denominator. |
 | Transcript v1 | `transcription.py` | Each FFmpeg Whisper NDJSON segment becomes a `SourceRange` in the sample's milliseconds. Source time is `sample time + sample_offset_ms` (a non-negative `int`). Sample times, text and language are preserved. `provider: "ffmpeg_whisper"`, `timing_granularity: "segment"`. |
 
 ### 1.2 Identity representations
 
 | Representation | Owner | What it is today |
 |---|---|---|
-| Plan source | `editing.py`, through `media.py` | `source` is the resolved absolute path (symbolic links resolved). `size_bytes` and `mtime_ns` come from `media.source_signature`. The render refuses a source whose signature changed. The path is both the locator and the only identity: there is no identity apart from it. |
+| Plan source | `editing.py`, through `media.py` | `create_plan` stores the resolved absolute path (symbolic links resolved), with `size_bytes` and `mtime_ns` from `media.source_signature`. Loading a plan only requires an absolute path and does not resolve it again. The render compares the signature **before rendering**; this refuses a stale plan but does not prove that the source cannot change during or after the render. The path is both the locator and the only identity. |
 | Transcript source | `transcription.py` | `source` is the resolved path only. No size or modification time, and no record of the extracted sample the recognizer actually heard. |
 | Streams | `rendering.py` | Selected by `codec_type` and FFprobe `index`. Output keeps audio streams in source order. No stream has a recorded role. |
 
 ### 1.3 Guarantees, restrictions, assumptions and risks
 
-**Guarantees (enforced and tested):** integer arithmetic with no implicit rounding; validated, ordered, non-overlapping ranges; exact output frame count and one-frame duration tolerance; stale-plan refusal when size or modification time changes.
+**Guarantees (enforced and tested):**
+- Range, grid and output-expectation arithmetic is exact (integers and `Fraction`). The audio trim command text is the exception described in 1.1.
+- Ranges are validated, ordered and non-overlapping.
+- The container-reported output frame count must match exactly, and duration must be within one output frame. Decoded frame count and frame content are not checked.
+- A plan whose source size or modification time changed is refused before rendering.
 
 **Restrictions (deliberate bootstrap limits):** nominal 30 fps only; the 100 ms grid; zero-start streams only; one source per plan.
 
 **Assumptions (relied on, not verified by the code):**
 - Nominal 30 fps means constant frame rate with frame `n` presented at `n/30` s. Reported rates cannot establish that (already stated in `ARCHITECTURE.md`).
-- `source_ms` is measured from a zero origin shared by the container and every used stream. Only `start_time == 0` checks this; it does not rule out an MP4 edit list or other timestamp shifts.
+- `source_ms` is measured from a zero origin shared by the container and every used stream. The only check is `start_time == 0`, and a missing `start_time` counts as 0. That establishes neither the container origin nor actual timestamp alignment between streams (for example under an MP4 edit list).
 - The transcript's `sample_offset_ms` is exactly where the sample begins in the source. The sample is cut outside Media Lab, so the accuracy of that cut is not checked.
 - Recognizer timestamps are treated as observations. Their accuracy is not verified by import (already stated in `ARCHITECTURE.md`).
 
-**Unverified risks and inconsistencies:**
-- `import-transcript` accepts a directory as its source. It resolves the path with `Path.resolve(strict=True)` instead of `media.resolve_source_file`, so the regular-file rule that plans follow does not apply. Reproduced at `933ca81`. Not fixed here (documentation-only slice). See follow-up S5c.
+**Verified inconsistency:**
+- `import-transcript` accepts a directory as its source. It resolves the path with `Path.resolve(strict=True)` instead of `media.resolve_source_file`, so the regular-file rule that plans follow does not apply. Reproduced at `933ca81` and confirmed in review. Not fixed here (documentation-only slice); see section 9.
+
+**Unverified risks:**
 - A transcript cannot detect that its source was edited, replaced or moved, because it records no revision evidence (O3).
 - Embedded timecode (for example a QuickTime `tmcd` track reading `01:00:00:00`) is a label, not media time. It is currently neither used nor carried into outputs. Nothing defines how it relates to source time.
 - Modification-time resolution differs between filesystems, so a copy can change `mtime_ns` without changing content, or keep it while content changes.
@@ -51,7 +58,7 @@ The open review findings this addresses are O1 (a renderer restriction lives in 
 
 1. **Exact values.** Times, durations and rates are exact rationals. Floating point never carries a media time. Integer milliseconds remain a valid representation wherever they are exact.
 2. **Every time belongs to a domain.** A bare number never crosses a module boundary. Values from different domains are related only through an explicit mapping.
-3. **Explicit conversions.** Every lossy conversion names its policy, and the caller that needs the result chooses it. The only implicit policy is "exact, or fail".
+3. **Explicit conversions.** Every lossy conversion names its policy. The boundary that performs a conversion chooses the policy and records it. The only implicit policy is "exact, or fail".
 4. **Observations are not decisions.** A recognizer segment, an FFprobe index and a nominal frame rate are evidence from a named provider. They are not identities and not edit intent (`AGENTS.md`).
 5. **Proposed is not implemented.** Nothing here may be cited as current behavior until a reviewed implementation slice lands.
 
@@ -59,52 +66,53 @@ The open review findings this addresses are O1 (a renderer restriction lives in 
 
 ### 3.1 Media time and duration
 
-- `MediaTime`: an exact rational number of seconds within one named time domain. It can be negative only where a domain allows it (for example a stream that starts before the container origin).
+- `MediaTime`: an exact rational number of seconds within one named time domain. It can be negative only where a domain allows it (for example a stream that starts before the chosen origin).
 - `Duration`: an exact non-negative rational number of seconds, with no domain. It is the difference of two times in the same domain.
 - Conversions:
   - Integer milliseconds to time: always exact (`ms/1000`).
   - Time to milliseconds: exact only when `t * 1000` is an integer. Otherwise the caller names a rounding policy (section 3.6).
-- Serialization is undecided (U1). Candidates are a reduced `"n/d"` string, a `{num, den}` object, or integer milliseconds where exact. Whichever is chosen must round-trip without loss and reject non-reduced or zero-denominator forms, as `probe_value` already does.
+- Serialization is undecided (U1). Candidates are a reduced `"n/d"` string, a `{num, den}` object, or integer milliseconds where exact. Any choice must round-trip without loss and reject a zero denominator. Whether non-reduced input is rejected or normalized is part of U1. It is a separate boundary from `probe_value`, which normalizes provider output.
 
 ### 3.2 Time domains
 
 | Domain | Meaning | Identified by |
 |---|---|---|
 | Sample | Time inside an extracted derivative, for example a 16 kHz mono WAV given to a recognizer | The derived artifact |
-| Source | Time inside one revision of one asset | Asset, revision and origin policy (3.3) |
+| Source | Time inside one revision of one asset | Revision identity (5.1) and origin convention (3.3) |
 | Session | One logical recording session that spans several source files | Session |
 | Edited | The retained intervals of an edit, laid end to end | Edit revision |
-| Output | The composed and rendered result, after output frame-rate and sample-rate quantization | Render configuration and output artifact |
+| Output | The rendered result | Render configuration and output artifact |
 | Published | The externally published media, after any platform-side trims | Publication record |
 
-Each `TimeRange` and each time point carries its domain key. Comparing or adding values across domains is a type error. Moving a value between domains always goes through a mapping (3.7).
+Each `TimeRange` and each time point carries its domain key. Comparing or adding values across domains is a type error. Moving a value between domains always goes through an explicit relationship (3.7).
 
 ### 3.3 Timestamp origins and time bases
 
-- A provider reports stream timestamps as an integer `pts` and a rational `time_base`. `pts * time_base` is exact. These are provider observations, not source time.
-- The origin of source time must be explicit. The candidates are:
+- A provider reports stream timestamps as an integer `pts` and a rational `time_base`. `pts * time_base` is exact. These are provider observations, not source time. The raw values are preserved.
+- The origin of source time is a **coordinate convention**, not a reason to normalize away real offsets between streams. Candidates are:
   - (a) the container timeline as stored, including any non-zero start;
   - (b) normalized so that the earliest presented sample of the asset is 0;
   - (c) a separate origin per stream.
-- Edit plan v1 avoids the question because eligibility requires every used stream to start at 0, so all three coincide.
-- Recommendation: use (a) as the canonical source time and record each stream's start offset. Express normalization as a mapping, never as rewritten values. This is open decision U2, and it becomes pressing for OBS/MKV sources (S6).
-- Do not assume a time base:
+- Edit plan v1 avoids the question because eligibility requires every used stream to report a zero start (1.3 records what that does not establish).
+- Whatever is chosen, raw timestamps and time bases are preserved, and any normalization is an explicit origin mapping, never rewritten values. The choice itself stays open (U2) until S6 provides evidence about demuxed timestamps, edit lists, non-zero and negative starts and per-stream offsets.
+- A time base need not divide a frame evenly:
   - At 30 fps with time base `1/15360`, one frame is exactly 512 ticks.
-  - At 30000/1001 fps with that time base, one frame would be 64064/125 ticks. That is not an integer, so such files use another time base, typically `1/30000`.
+  - At 30000/1001 fps, an ideal frame is 64064/125 ticks in that time base, which is not an integer. A muxer may then choose another time base, or quantize each timestamp to whole ticks. Neither can be assumed; the observed timestamps decide.
 
 ### 3.4 Frame rates and frame references
 
 - `FrameRate`: a positive exact rational such as `30/1` or `30000/1001`. "29.97" is not 30000/1001: `2997/100` differs from it by `3/100100`. A nominal rate from metadata is evidence about a stream, not a guarantee of constant frame rate.
-- `FrameRef`: a stream identity (5.1) plus a **presentation-order frame index**. An index is not a timestamp. It identifies which frame; turning it into a time needs a frame grid (3.5) or a frame index table.
-- A frame index table lists each frame's presentation timestamp. It is the general mechanism and works for variable frame rate. Building one (for example from packet or frame probing) is a separate slice and is out of scope here.
+- `FrameRef`: a stream identity (5.1) plus a **presentation-order frame index**. An index is not a timestamp. It identifies which frame; turning it into a time needs a frame grid (3.5) or a frame timestamp table.
+- A frame timestamp table lists each actual frame's presentation timestamp. It is the general mechanism and works for variable frame rate. Before it can establish which frame occupies a given time, it needs each frame's duration or a terminal end time, and a policy for duplicate or missing timestamps. Building one is a separate slice and out of scope here.
 
 ### 3.5 Frame grids and eligibility
 
-- `FrameGrid(origin, rate)` maps index `n` to time `origin + n/rate`. Frame `n` occupies the half-open interval `[origin + n/rate, origin + (n+1)/rate)`.
-- A grid is one mapping mechanism. It is valid only for a stream whose constant frame rate has been verified or explicitly asserted. It is not a universal representation.
+- `FrameGrid(origin, rate)` maps index `n` to time `origin + n/rate`. Grid cell `n` is the half-open interval `[origin + n/rate, origin + (n+1)/rate)`.
+- A grid cell is mathematical. It shows where a frame **would** be on an ideal constant-rate stream, not that a frame is actually present there. Only evidence (a verified constant frame rate, or a frame timestamp table) connects cells to real frames.
+- A grid is one mapping mechanism, valid only for a stream whose constant frame rate has been verified or explicitly asserted. It is not a universal representation.
 - Ownership (resolves O1 in direction; the details need approval):
   - Grid arithmetic is pure and lives with temporal.
-  - Evidence that a grid applies to a stream comes from media inspection or a frame index provider.
+  - Evidence that a grid applies to a stream comes from media inspection or a frame timestamp provider.
   - Whether a plan is renderable on a given grid is **renderer eligibility**, decided at render time against the probed stream. It is not edit-intent validation.
 
 ### 3.6 Conversion rules
@@ -113,44 +121,58 @@ Each `TimeRange` and each time point carries its domain key. Comparing or adding
 |---|---|---|
 | Frame index to time (on a grid) | Always | `origin + n/rate` |
 | Integer milliseconds to time | Always | `ms/1000` |
-| Time to frame containing it | Always defined | `floor((t - origin) * rate)` under half-open frames |
+| Time to grid cell containing it | Always defined | `floor((t - origin) * rate)` |
 | Time to frame boundary | Only if `(t - origin) * rate` is an integer | Otherwise a named policy is required |
 | Time range to frame range | Only if both ends are boundaries | Policies below |
 | Time to milliseconds | Only if `t * 1000` is an integer | Otherwise a named policy is required |
-| Time to audio sample position | Only if `t * sample_rate` is an integer | Otherwise a named policy is required |
+| Time to audio sample position | Only if `(t - stream origin) * sample_rate` is an integer | Measured from the audio stream's own origin, not the video's |
 
 Range-to-frame policies:
 - **exact**: reject unless both ends are boundaries. This is the default and matches current behavior.
-- **inward**: whole frames inside the range only (`ceil` start, `floor` end).
-- **outward**: every frame the range touches (`floor` start, `ceil` end).
+- **inward**: whole cells inside the range only (`ceil` start, `floor` end).
+- **outward**: every cell the range touches (`floor` start, `ceil` end).
 - **nearest**: needs an explicit tie rule, so it is not proposed as a default.
+
+Results that are not a valid range are explicit outcomes, never a malformed or empty range:
+- **No eligible frames**: inward quantization can give zero or negative width (for example `[10 ms, 20 ms)` at 30 fps lies inside cell 0).
+- **Out of bounds**: an index before the origin, or a range beyond the stream's known end. Streams are finite, and their bounds come from evidence.
 
 Ownership of conversions:
 - The temporal contract provides the functions.
-- The consumer that needs frames or samples chooses the policy (the renderer, or a future editing policy) and records it with the result, so the quantization can be inspected afterwards.
-- A conversion that loses information reports what it lost: the requested range, the resulting range and the difference.
+- The boundary that performs a conversion chooses its policy and records it with the result. An edit-time conversion is recorded by the edit. A render-time conversion is recorded by the render. A record never claims a conversion that boundary did not perform.
+- A lossy conversion reports what it lost: the requested range, the resulting range and the exact residuals at each end.
 
-### 3.7 Ranges and mappings
+### 3.7 Timeline mappings, quantization and render realization
 
-- `TimeRange`: a half-open, non-empty range in one domain. Removed or unmapped material is represented by the **absence** of a range, never by an empty one.
-- `TimelineMapping` from domain A to domain B: an ordered list of segments, each mapping an A range to a B start by translation.
-  - Speed changes (a rational scale) are deferred until a feature needs them (U9).
-  - A point at a cut maps by the half-open convention: an edited point on a cut belongs to the segment that **starts** there.
-- Required properties:
-  - **Partial:** points in removed intervals have no image. The result is an explicit "unmapped", never the nearest mapped point.
-  - **Not necessarily invertible:** the same source range used twice in an edit, or two recordings overlapping in a session, make the reverse map one-to-many.
-  - **Composable:** sample → source → session → edited → output → published. Composing partial maps gives a partial map.
-  - **Range splitting:** mapping a range can return several fragments, plus the parts that had no image.
-- Different domains need not share an origin, and no mapping is assumed to exist until a producer creates one.
-- Producers of mappings:
+These are three distinct contracts. One generic mapping type does not carry all three.
 
-| Mapping | Produced by |
-|---|---|
-| Sample → source | Extraction provenance |
-| Source → session | Session placement |
-| Source → edited | The edit plan |
-| Edited → output | The render configuration, including quantization |
-| Output → published | Publication evidence supplied by the user, for example a platform trim list |
+| Contract | Answers | Example | Status |
+|---|---|---|---|
+| Timeline mapping | Where does a time in one domain appear in another? | Source 50 s appears at edited 16 s | Proposed (translation only) |
+| Quantization | Which representable boundary did a requested boundary become? | A cut requested at 33 ms becomes `1/30` s at 30 fps | Proposed as conversion results (3.6) |
+| Render realization | Which source frames and audio samples actually appear in the output? | Output frame 42 came from source frame 342 | Deferred; recorded at the render boundary |
+
+**Timeline mapping** (the initial model for edits, sessions and published trims):
+- `TimeRange`: a half-open, non-empty range in one domain. Removed or unmapped material is represented by the **absence** of a mapping segment, never by an empty range.
+- A mapping from domain A to domain B is an ordered list of **segments**. Each segment has an identity (its occurrence), an A range and a B start, and translates by a constant offset, preserving duration. Translation cannot describe rate change, frame duplication or dropping, composition, or per-stream realization; those are outside this contract.
+- **Cardinality is explicit in both directions.** A lookup returns zero, one or many results. Each result names the segment it came from, and results come in a deterministic order: segment order, then domain position. Nothing selects "the first match".
+  - Zero results: the point is in removed or unplaced material ("unmapped"), never snapped to the nearest mapped point.
+  - Many results forward: the same source interval is used twice in an edit (4.4).
+  - Many results in reverse: two sources overlap in a session (4.5).
+- At a cut, the half-open convention applies: an edited point on a cut belongs to the segment that **starts** there.
+- Mapping a range can return several fragments, each tagged with its segment, plus the parts with no image.
+- Composition (sample → source → session → edited → published) composes segment lists. Composing partial or many-valued relations gives a partial or many-valued relation, with segment provenance kept from each step.
+- Domains need not share an origin, and no mapping is assumed to exist until a producer creates one.
+- Producers:
+
+| Mapping | Produced by | Status |
+|---|---|---|
+| Sample → source | Extraction provenance | Proposed |
+| Source → session | Session placement | Deferred with sessions |
+| Session → edited | An edit made against a session | Deferred with sessions |
+| Source → edited | A single-source edit plan (the v1 case) | Proposed (S5d) |
+| Edited → output | A translation **only** where the render configuration justifies it (for example the current renderer, within its quantization); otherwise "not known" | Deferred |
+| Output → published | Publication evidence supplied by the user, for example a platform trim list | Proposed |
 
 - A mapping is exact arithmetic. It does not make an observation more accurate. A recognizer segment mapped through any number of exact mappings is still the recognizer's estimate.
 
@@ -159,27 +181,32 @@ Ownership of conversions:
 ### 4.1 One frame boundary at 30 fps
 
 - Frame 1 begins at `1/30` s = `100/3` ms = 33.333… ms. Neither 33 ms nor 34 ms is that boundary:
-  - 33 ms lies in frame 0 (`floor(0.99) = 0`);
-  - 34 ms lies in frame 1 (`floor(1.02) = 1`).
+  - 33 ms lies in cell 0 (`floor(0.99) = 0`);
+  - 34 ms lies in cell 1 (`floor(1.02) = 1`).
 - Integer milliseconds hit a 30 fps boundary only every 3 frames (100 ms). That is why edit plan v1 needs the 100 ms grid.
 - The range `[33 ms, 67 ms)` under each policy:
   - exact: rejected;
-  - inward: frames `[1, 2)`, one frame;
-  - outward: frames `[0, 3)`, three frames.
+  - inward: cells `[1, 2)`, one frame;
+  - outward: cells `[0, 3)`, three frames.
+
+  Inward on `[10 ms, 20 ms)` gives no eligible frames.
 - A frame reference (stream, index 1) states the boundary exactly with no rounding question.
 
 ### 4.2 Fractional rate, 30000/1001
 
 - Frame `n` begins at `n * 1001/30000` s. Frame 1 begins at `1001/30` ms = 33.3666… ms.
 - Integer milliseconds hit a boundary only every 30 frames (1001 ms). One hour holds `108000000/1001` ≈ 107892.11 frames, which is not a whole number.
-- The range `[1 s, 2 s)` is `[29.97…, 59.94…)` in frames:
+- The range `[1 s, 2 s)` is `[29.97…, 59.94…)` in cells:
   - exact: rejected;
-  - inward: frames `[30, 59)`, 29 frames = `29029/30000` s ≈ 0.96763 s;
-  - outward: frames `[29, 60)`, 31 frames = `31031/30000` s ≈ 1.03437 s.
+  - inward: cells `[30, 59)`, 29 frames = `29029/30000` s ≈ 0.96763 s;
+  - outward: cells `[29, 60)`, 31 frames = `31031/30000` s ≈ 1.03437 s.
 
-  Neither policy result lasts 1 s. The plan must record which one was used.
-- At 48 kHz, one frame lasts `8008/5` = 1601.6 audio samples. A video cut on a frame boundary falls between audio samples, so the audio cut needs its own sample-rounding policy. At 30 fps, one frame is exactly 1600 samples and 100 ms is 4800, so v1 cuts are exact for both.
-- AAC encodes in 1024-sample frames (`64/3` ms at 48 kHz) and adds priming. Output audio duration is therefore quantized by the encoder whatever the cut. This is the "Output" domain's concern, not edit intent.
+  Neither policy result lasts 1 s. The boundary that performed the quantization must record which policy it used.
+- At 48 kHz, one frame lasts `8008/5` = 1601.6 audio samples. A video cut on a frame boundary falls between audio samples, so the audio cut needs its own sample policy, measured from the audio stream's origin. At 30 fps, one frame is exactly 1600 samples and 100 ms is 4800, so v1 cut boundaries are exact for both.
+- Encoder framing is a separate concern again:
+  - AAC codes 1024-sample blocks (`64/3` ms at 48 kHz) and adds priming and padding.
+  - The container can trim priming and padding from the presented duration.
+  - Codec block size, priming, padding and presented container duration therefore stay distinct. None of them is edit intent, and none of them automatically determines the presented duration.
 
 ### 4.3 A transcript sample that begins 30 seconds into a source
 
@@ -194,19 +221,30 @@ Ownership of conversions:
 
 This uses the keep ranges from the README quick start.
 
-| Source range | Edited range | Mapping |
-|---|---|---|
-| `[30 s, 46 s)` | `[0 s, 16 s)` | `e = s − 30` |
-| `[50 s, 52 s)` | `[16 s, 18 s)` | `e = s − 34` |
-| `[56 s, 90 s)` | `[18 s, 52 s)` | `e = s − 38` |
+| Segment | Source range | Edited range | Mapping |
+|---|---|---|---|
+| k1 | `[30 s, 46 s)` | `[0 s, 16 s)` | `e = s − 30` |
+| k2 | `[50 s, 52 s)` | `[16 s, 18 s)` | `e = s − 34` |
+| k3 | `[56 s, 90 s)` | `[18 s, 52 s)` | `e = s − 38` |
 
-- Source 47 s is **unmapped**; it has no edited position.
-- Edited 16 s maps to source 50 s, not 46 s, because of the half-open convention.
+- Forward lookup of source 47 s returns **zero results**: it is removed material.
+- Edited 16 s maps to source 50 s (segment k2), not 46 s, because of the half-open convention.
 - A transcript segment at source `[44 s, 51 s)` maps to two fragments:
-  - `[44 s, 46 s)` → edited `[14 s, 16 s)`;
-  - `[50 s, 51 s)` → edited `[16 s, 17 s)`.
+  - `[44 s, 46 s)` → edited `[14 s, 16 s)` (k1);
+  - `[50 s, 51 s)` → edited `[16 s, 17 s)` (k2).
 
   The middle `[46 s, 50 s)` is reported as unmapped. Words spoken there have no edited position. The mapping must not stretch or merge the fragments to hide this.
+
+**Reused source material.** This is a separate hypothetical edit. Edit plan v1 forbids it, because its ranges must be ordered and non-overlapping.
+
+| Segment | Source range | Edited range |
+|---|---|---|
+| r1 | `[10 s, 15 s)` | `[0 s, 5 s)` |
+| r2 | `[10 s, 15 s)` | `[8 s, 13 s)` |
+
+- Forward lookup of source 12 s returns **two results**, edited 2 s (r1) and edited 10 s (r2), in segment order.
+- Each edited point maps back to exactly one source point.
+- A transcript segment in `[10 s, 15 s)` appears twice in the edited timeline, once per occurrence.
 
 ### 4.5 Several recordings in one session
 
@@ -214,32 +252,35 @@ This uses the keep ranges from the README quick start.
 - Session placement is evidence, not arithmetic. A user assertion, recorder metadata or audio alignment might say that B starts at session 1805 s. Then:
   - A `[0 s, 1800 s)` → session `[0 s, 1800 s)`;
   - B `[0 s, 1200 s)` → session `[1805 s, 3005 s)`;
-  - session `[1800 s, 1805 s)` has **no source**.
-- A separate camera recording C placed at session 600 s overlaps A. From session 600 s onward, the session → source map is one-to-many, so it is not invertible.
+  - session `[1800 s, 1805 s)` has **no source** (zero results).
+- A separate camera recording C placed at session 600 s overlaps A. A session time after 600 s returns **two source results**, one in A and one in C, each tagged with its placement segment.
 - Who supplies placement evidence, and how certain it is, is undecided (U7). This slice does not decide placement, only that a placement is a recorded mapping with recorded evidence.
 
 ### 4.6 A published timeline with a platform-side trim
 
-- The output is 52 s long. A platform trim removes output `[10 s, 15 s)`, so the published media is 47 s long:
-  - output `[0 s, 10 s)` → published `[0 s, 10 s)`;
-  - output `[15 s, 52 s)` → published `[10 s, 47 s)`;
-  - output 12 s is unmapped.
-- Composed with 4.4 (the output equals the edited timeline here):
+- The output is 52 s long. In this example the current renderer justifies treating edited and output as the same timeline (edited → output is a translation by 0).
+- A platform trim removes output `[10 s, 15 s)`, so the published media is 47 s long:
+  - output `[0 s, 10 s)` → published `[0 s, 10 s)` (p1);
+  - output `[15 s, 52 s)` → published `[10 s, 47 s)` (p2);
+  - output 12 s has zero results in the published timeline.
+- Composed with 4.4:
 
-| Source | Edited | Published |
+| Source | Edited and output | Published |
 |---|---|---|
 | 31 s | 1 s | 1 s |
-| 41 s | 11 s | unmapped (removed by the platform) |
+| 41 s | 11 s | none (removed by the platform) |
 | 56 s | 18 s | 13 s |
-| 47 s | unmapped | unmapped |
+| 47 s | none | none |
 
-- Published 20 s maps back to output 25 s, edited 25 s and source 63 s.
-- A transcript segment at source `[44 s, 46 s)` (edited `[14 s, 16 s)`) survives publication only as `[15 s, 16 s)` → published `[10 s, 11 s)`.
+- Published 20 s maps back to output and edited 25 s (p2), and then to source 63 s (k3).
+- A transcript segment at source `[44 s, 46 s)` is edited and output `[14 s, 16 s)`. After the trim:
+  - its surviving part, source `[45 s, 46 s)` (edited and output `[15 s, 16 s)`), is published `[10 s, 11 s)`;
+  - source `[44 s, 45 s)` has no published position.
 
 ### 4.7 Removed intervals
 
-- In every example above, a removed interval is represented by the **absence** of a mapping segment.
-- Reverse lookups from removed material return "unmapped", and range lookups report the removed part separately.
+- In every example above, removed material is represented by the **absence** of a mapping segment.
+- A forward lookup of removed material returns zero results, and a range lookup reports the removed part separately.
 - Nothing is mapped to the nearest surviving point, because that would silently attach an observation or decision to the wrong content.
 
 ## 5. Proposed media identity contracts
@@ -249,11 +290,18 @@ This uses the keep ranges from the README quick start.
 | Concept | Responsibility | Notes |
 |---|---|---|
 | Asset identity | Which logical recording is meant | A project-level identity. "The same recording" is a user decision, informed by evidence. Not a path and not a hash. |
-| Asset locator | Where the asset can be read on this machine now | Machine-local and never committed. One asset can have several locators (copies, hard links), or none while offline. |
-| Revision evidence | Whether the content still matches what was observed | Typed evidence recorded at observation time. Size plus `mtime_ns` is **weak** evidence: a change detector, not content identity, and no guarantee of immutability. Stronger evidence (a partial or full hash) is optional, and its need is unproven. |
-| Stream identity | Which stream within one asset revision | An asset revision plus a stream key. The FFprobe `index` is provider evidence for the key, valid for that container revision; a remux can renumber streams. |
-| Stream role | What the stream represents (microphone, desktop audio, game, camera) | A semantic label assigned by the user, or by a provider that records its evidence (for example a recorder's track names). Never inferred from stream order alone. |
-| Provenance | How an observation or derived artifact relates to its inputs | Inputs (asset revisions, stream identities, derived artifacts), producer (provider, version, parameters), time domain, and creation time. |
+| Revision identity | Which particular revision of that asset | Stable once assigned. Time domains, stream identities and provenance refer to it, never to a mutable stat tuple or a hash. |
+| Revision evidence | How a revision can be checked | Typed evidence attached to a revision identity. Evidence can be added or strengthened without changing the revision identity. Size plus `mtime_ns` is **weak** evidence: a change detector, not content identity, and no guarantee of immutability. Stronger evidence (a partial or full hash) is optional, and its need is unproven. |
+| Asset locator | Where a revision can be read on this machine now | Machine-local and never committed. A revision can have several locators (copies, hard links), or none while offline. |
+| Stream identity | Which stream within one revision | A revision identity plus a stream key. The FFprobe `index` is provider evidence for the key, valid for that container revision; a remux can renumber streams. |
+| Stream role | What the stream represents (microphone, desktop audio, game, camera) | An explicit assignment with provenance: by the user, or by a provider that records its evidence (for example a recorder's track names). Never inferred from stream order alone. |
+| Provenance | How an observation or derived artifact relates to its inputs | Inputs (revision identities, stream identities, derived artifacts), producer (provider, version, parameters), time domain, and creation time. |
+
+**Evidence outcomes.** Checking a locator against a revision's evidence has four distinct outcomes. None of them is proof by itself:
+- **Unavailable:** the locator cannot be read.
+- **Mismatch:** the evidence differs. The content may have changed, or only metadata may have changed.
+- **Insufficient:** the evidence is too weak or absent to decide.
+- **Match:** the evidence agrees. A weak match is not proof of identical content.
 
 ### 5.2 Shared ownership boundary
 
@@ -267,48 +315,50 @@ This uses the keep ranges from the README quick start.
 - Dependency direction:
   - temporal values depend on nothing;
   - identity values depend on nothing temporal;
-  - a source time domain key is built from an identity, so temporal treats domain keys as opaque, comparable values.
+  - a source time domain key is built from a revision identity, so temporal treats domain keys as opaque, comparable values.
 
   This avoids a cycle between the two boundaries.
 
 ### 5.3 Expected behavior by scenario
 
-| Scenario | Evidence | Expected conceptual behavior |
+| Scenario | Evidence outcome | Expected conceptual behavior |
 |---|---|---|
-| Moved or renamed | Old locator missing; a file elsewhere with matching evidence | The same asset may be rebound to the new locator, but only with explicit confirmation. Never rebind silently. |
-| Copied | Two locators with matching evidence | Ambiguous: one asset with two locators, or two assets with identical content. The project decides. |
-| Hard-linked | Two paths, one file | Two locators for the same revision. Editing through either changes both. |
-| Replaced at the same path | Same locator, different evidence | The old revision is stale. Artifacts that reference it are flagged, never migrated automatically. |
-| Modified in place | Same locator, different evidence | Same as replaced. |
-| Content changed, size and mtime preserved | Same weak evidence | **Not detectable with weak evidence.** This is a documented limit, not a guarantee. |
-| Metadata touched, content unchanged | mtime changed | Flagged as possibly stale. A conservative false positive, resolved by confirmation or stronger evidence. |
-| Copied to a coarser-timestamp filesystem | mtime rounded | Same as metadata touched. |
-| Remuxed (same essence, new container) | New size, mtime and stream numbering | A new revision. Stream keys may change, so roles must be re-bound with evidence. |
-| Locator unavailable (offline or unplugged drive) | No evidence obtainable | Unavailable, not deleted. Dependent artifacts are kept. |
-| Several streams of the same type | Distinct stream keys | Each stream is referenced by key. Roles are separate labels. Today's renderer keeps order but knows no roles (`ARCHITECTURE.md`). |
+| Moved or renamed | Old locator unavailable; a file elsewhere matches | Rebinding the revision to the new locator needs explicit confirmation. Never rebind silently. |
+| Copied | Two locators, both match | Two copies of matching content. Whether they are one asset with two locators or two assets is a project decision. |
+| Hard-linked | Two paths, one underlying file | They share one underlying file, so editing through either changes both. That does not by itself establish project-level logical identity; associations stay user-confirmed. |
+| Replaced at the same path | Mismatch | Treated as a possible new revision. Artifacts that reference the old revision are flagged, never migrated automatically. |
+| Modified in place | Mismatch | Same as replaced. |
+| Content changed, size and mtime preserved | Weak match | **Not detectable with weak evidence.** This is a documented limit, not a guarantee. |
+| Metadata touched, content unchanged | Mismatch | A conservative false positive. It is resolved by confirmation or stronger evidence, not assumed to be a content change. |
+| Copied to a coarser-timestamp filesystem | Mismatch (mtime rounded) | Same as metadata touched. |
+| Remuxed (same essence, new container) | A different file | A different container representation and a separate revision candidate. Linking it to the same logical asset needs confirmation. Stream keys may change, so roles are re-bound with evidence. |
+| Locator unavailable (offline or unplugged drive) | Unavailable | Unavailable, not deleted. Dependent artifacts are kept. |
+| Evidence never recorded (for example a v1 transcript) | Insufficient | The binding stays unverified. It is never upgraded by assumption. |
+| Several streams of the same type | Distinct stream keys | Each stream is referenced by key. Roles are separate assignments. Today's renderer keeps order but knows no roles (`ARCHITECTURE.md`). |
 
 ### 5.4 Deliberately undecided
 
-- **Asset identifier scheme (U4):** a random ID, a project-scoped name or a derived value.
-- **Mandatory full-file hashing (U5):** for multi-gigabyte recordings, its cost needs measurement before it becomes a requirement.
+- **Asset and revision identifier scheme (U4):** a random ID, a project-scoped name or a derived value.
+- **Mandatory full-file hashing (U5):** for multi-gigabyte recordings, its cost needs measurement before it becomes a requirement. Required evidence should match what an operation needs.
 - **A persistent registry or project store (U6),** and where it lives (it is machine-local data, so outside the repository).
 
-Each needs a demonstrated requirement and a tradeoff evaluation in its own slice.
+Each needs a demonstrated requirement and a tradeoff evaluation in its own slice. The semantic distinctions in 5.1 do not depend on any of them.
 
 ## 6. Compatibility
 
 - **Edit plan v1 stays valid and unchanged.** In the terms above, its meaning is:
-  - source domain = the asset at `source`, with weak revision evidence `size_bytes` and `mtime_ns`;
-  - origin = 0, guaranteed by the zero-start eligibility check;
+  - the source is the revision at `source`, with weak revision evidence `size_bytes` and `mtime_ns` and no separate revision identity;
+  - the origin is whatever zero the source reports, subject to the zero-start eligibility check and its limits (1.3);
   - times are exact integer milliseconds.
 
-  The 100 ms grid is a **restriction of the serialized v1 contract** and stays part of v1, so every v1 plan remains loadable. A future plan version would hold exact source times with their domain and identity references. The frame-grid check would move to renderer eligibility against the probed stream, and the plan would record any conversion policy it relied on.
-- **Transcript v1 stays valid and unchanged.** Its source binding has no revision evidence, so binding a v1 transcript to an asset is **unverified**. A future version would add an asset reference, revision evidence and extraction provenance (the sample → source mapping).
+  The 100 ms grid is a **restriction of the serialized v1 contract** and stays part of v1, so every v1 plan remains loadable. A future plan version would hold exact source times with their domain and identity references, and the frame-grid check would move to renderer eligibility against the probed stream. Edit-time conversions are recorded by the edit; render-time quantization and realization are recorded at the render boundary (3.6, 3.7).
+- **Transcript v1 stays valid and unchanged.** Its source binding has no revision evidence, so binding a v1 transcript to an asset is **unverified**. Reading a v1 transcript never fabricates provenance it did not record. A future version would add a revision reference, revision evidence and extraction provenance (the sample → source mapping).
 - **Where each current restriction belongs:**
 
 | Restriction | Belongs to |
 |---|---|
 | Integer milliseconds, 100 ms grid | Edit plan v1 serialized contract (kept for v1) |
+| Ordered, non-overlapping keep ranges (no reuse) | Edit plan v1 serialized contract |
 | Nominal 30 fps, zero start, one video stream, explicit durations | Renderer eligibility |
 | One source per plan | Bootstrap scope; future session mapping |
 | Segment granularity, millisecond sample times | The Whisper NDJSON provider |
@@ -320,33 +370,37 @@ Each needs a demonstrated requirement and a tradeoff evaluation in its own slice
 
 These are recommendations for later slices. No module is created now.
 
-- **Temporal values:** media time, duration, frame rate, frame grid, time range, domain key, mapping, and conversion with named policies. Pure, no I/O.
-- **Media identity values:** asset identity, locator, revision evidence, stream identity, stream role, provenance. Pure, no I/O. Evidence collection (stat, probing) stays in media inspection.
-- **Providers:** media inspection (FFprobe), recognizers (Whisper), and later silence detection, voice activity detection and alignment. They parse provider output into observations that reference the two value boundaries above.
-- **Consumers:** editing (intent), sessions (placement), rendering (eligibility, quantization and output mapping), and publication records (published mapping).
+- **Temporal values:** media time, duration, frame rate, frame grid, time range, domain key, translation mapping with segment identity, and conversion with named policies and explicit outcomes. Pure, no I/O.
+- **Media identity values:** asset identity, revision identity, revision evidence and evidence outcomes, locator, stream identity, stream role, provenance. Pure, no I/O. Evidence collection (stat, probing) stays in media inspection.
+- **Providers:** media inspection (FFprobe), recognizers (Whisper), and later silence detection, voice activity detection, alignment and frame timestamp tables. They parse provider output into observations that reference the two value boundaries above.
+- **Consumers:** editing (intent and edit-time conversions), sessions (placement), rendering (eligibility, quantization and render realization records), and publication records (published mapping).
 
 ## 8. Unresolved decisions
 
-| ID | Decision | Notes |
+The reviewer's recommendations from the PR #12 review are listed for the owner's decision. They are not approved decisions.
+
+| ID | Decision | Reviewer recommendation |
 |---|---|---|
-| U1 | How exact rationals are serialized | Must round-trip losslessly and reject malformed forms |
-| U2 | Source time origin policy | Recommendation (a), container time as stored; needed for S6 |
-| U3 | Default range-to-frame policy for future editing | `exact` stays the default unless the owner approves another |
-| U4 | Asset identifier scheme | No UUID or registry commitment yet |
-| U5 | When stronger revision evidence is required | Measure hashing cost on large recordings first |
-| U6 | Persistent project store | Machine-local, outside the repository |
-| U7 | Session placement evidence and its certainty | User assertion, recorder metadata, audio alignment |
-| U8 | How stream roles are assigned | User labels, recorder track names, provider evidence |
-| U9 | Rational speed scaling in mappings | Deferred until a feature needs it |
-| U10 | Zero-length recognizer segments | v1 rejects `start == end`; decide whether an observation may be instantaneous |
-| U11 | When to fix directory acceptance in `import-transcript` | Proposed for S5c; the owner may prefer a smaller earlier fix |
+| U1 | How exact rationals are serialized | Defer the wire format until the first new schema needs it |
+| U2 | Source time origin convention | Keep open; preserve raw timestamps and explicit origin mappings; let S6 supply evidence |
+| U3 | Default range-to-frame policy | Exact-or-fail by default; explicit, consumer-owned quantization when needed |
+| U4 | Asset and revision identifier scheme | Defer implementation; establish the semantics now (5.1) |
+| U5 | When stronger revision evidence is required | Evidence appropriate to each operation; measure hashing cost later |
+| U6 | Persistent project store | Defer until persistent projects are needed |
+| U7 | Session placement evidence and its certainty | State evidence requirements; do not implement placement yet |
+| U8 | How stream roles are assigned | Explicit assignments with provenance; never from stream order alone |
+| U9 | Rational speed scaling in mappings | Defer |
+| U10 | Zero-length recognizer segments | Distinguish instantaneous observations from non-empty ranges in future contracts (v1 rejects `start == end`) |
+| U11 | Directory acceptance in `import-transcript` | Fix soon in a small separate PR that reuses `resolve_source_file`, with a focused regression test |
 
 ## 9. Proposed follow-up slices
 
-Each needs its own issue, review and owner approval.
+Each needs its own issue, review and owner approval. The order follows the review's recommendation.
 
-- **S5a — temporal value types.** Exact media time, frame rate, frame grid, conversion functions with named policies, and tests from section 4. Pure code; no schema or CLI change.
-- **S5b — renderer eligibility on the probed grid (O1).** The renderer checks plan ranges against the source's grid at compile time. The v1 plan keeps its 100 ms restriction. No new plan version.
-- **S5c — shared identity for transcripts (O3).** Identity and revision-evidence values; a transcript version that records them; the regular-file rule for transcript sources. Includes v1 read compatibility.
-- **S5d — read-only mapping projection.** Source → edited mapping derived from a plan; projecting transcript segments onto the edited timeline with explicit unmapped reporting.
-- **Later, separately scoped:** a plan version with exact times; session placement; frame index construction (with S6); published-trim records.
+1. **Transcript source validation fix (U11).** Reuse `media.resolve_source_file`, with a regression test. Independent of the identity design.
+2. **S5a — temporal value types.** Exact media time, frame rate, frame grid, conversion functions with named policies and explicit outcomes, and tests from section 4. Pure code; no schema or CLI change.
+3. **S5b — renderer eligibility on the probed grid (O1).** Only if it establishes a real, reusable eligibility seam: the renderer checks plan ranges against the source's grid at compile time, keeping v1 behavior. No new plan version and no expansion of accepted frame rates.
+4. **S5c — shared identity for transcripts (O3).** Revision identity and evidence values and a transcript version that records them, without being forced to introduce a persistent registry or identifier scheme that no binding requires. Reads v1 without fabricating provenance.
+5. **S5d — read-only v1 projection.** A source → edited mapping derived from a v1 plan; projecting transcript segments onto the edited timeline, with explicit unmapped results and the binding limits stated. Needs no new identity storage.
+
+**Separately scoped:** S6 (OBS/MKV investigation) can proceed independently and supplies evidence for U2. Later work: a plan version with exact times, session placement, frame timestamp tables, render realization records, and published-trim records.
