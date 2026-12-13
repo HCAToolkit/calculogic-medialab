@@ -67,11 +67,32 @@ class VerifyOutputTests(unittest.TestCase):
             'malformed nb_frames': (output_probe(nb_frames='N/A'), 'invalid nb_frames metadata'),
             'missing duration': (output_probe(duration=None), 'Container has no duration metadata'),
             'malformed duration': (output_probe(duration='N/A'), "Container has invalid duration metadata: 'N/A'"),
-            'no streams': ({'format': {'duration': '2.5'}}, 'stream types'),
+            'no streams key': ({'format': {'duration': '2.5'}}, 'streams is not a list of objects'),
+            'empty streams': ({'streams': [], 'format': {'duration': '2.5'}}, 'stream types'),
         }
         for name, (probe, message) in cases.items():
             with self.subTest(name), self.assertRaisesRegex(OutputVerificationError, message):
                 verify_output(EXPECTED, probe)
+
+    def test_malformed_probe_structure_is_a_verification_failure(self):
+        cases = {
+            'probe is None': (None, 'output probe is not an object'),
+            'probe is a list': ([], 'output probe is not an object'),
+            'streams is an object': ({'streams': {}, 'format': {'duration': '2.5'}}, 'streams is not a list of objects'),
+            'stream is None': ({'streams': [None], 'format': {'duration': '2.5'}}, 'streams is not a list of objects'),
+            'format is a list': ({'streams': output_probe()['streams'], 'format': []}, 'format is not an object'),
+        }
+        for name, (probe, message) in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(OutputVerificationError, message):
+                verify_output(EXPECTED, probe)
+
+    def test_durations_are_reported_exactly_without_float_conversion(self):
+        huge = '9' * 310 + '.5'
+        with self.assertRaises(OutputVerificationError) as caught:
+            verify_output(EXPECTED, output_probe(duration=huge))
+        self.assertIn(f'duration {huge}00000s differs from expected 2.500000s', str(caught.exception))
+        with self.assertRaisesRegex(OutputVerificationError, r'duration 2\.533334s differs from expected 2\.500000s'):
+            verify_output(EXPECTED, output_probe(duration='2.533334'))
 
     def test_all_mismatches_are_listed_and_error_is_a_value_error(self):
         with self.assertRaises(ValueError) as caught:
