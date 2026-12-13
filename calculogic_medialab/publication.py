@@ -77,7 +77,14 @@ def _remove(path):
 
 
 def _report_leftover(path, exc):
-    _log.warning('Temporary file could not be removed and is safe to delete: %s (%s)', path, exc)
+    # Best effort: a secondary diagnostic must not change the primary outcome, so a failure while
+    # emitting it (for example a failing logging handler) is suppressed. Exception excludes
+    # KeyboardInterrupt and SystemExit, which still propagate.
+    try:
+        _log.warning('Temporary file could not be removed; delete it once no FFmpeg process is writing it, '
+                     'and never edit or truncate it: %s (%s)', path, exc)
+    except Exception:
+        pass
 
 
 def check_capability(destination, mechanism=HARD_LINK):

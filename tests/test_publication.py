@@ -1,5 +1,6 @@
 """Publication contract (docs/ARCHITECTURE.md, publication.py) and the staged render lifecycle (issue #8 PR 2)."""
 import errno
+import logging
 import os
 import shutil
 import subprocess
@@ -48,6 +49,20 @@ class InterruptAfterCommit:
 
 def names(directory):
     return sorted(p.name for p in Path(directory).iterdir())
+
+
+class FailingHandler(logging.Handler):
+    """A logging handler that fails while emitting, as a broken caller configuration might."""
+
+    def emit(self, record):
+        raise RuntimeError('logging handler failed')
+
+
+def failing_log_handler(test):
+    """Attach a FailingHandler to the publication logger for the rest of the test."""
+    logger = logging.getLogger('calculogic_medialab.publication')
+    handler = FailingHandler(); logger.addHandler(handler)
+    test.addCleanup(logger.removeHandler, handler)
 
 
 class PublicationContractTests(unittest.TestCase):
@@ -106,7 +121,17 @@ class PublicationContractTests(unittest.TestCase):
         self.assertEqual(self.dest.read_bytes(), b'verified')
         self.assertEqual(outcome.destination, self.dest)
         self.assertEqual(outcome.leftover_staging, staged)
-        self.assertIn('safe to delete', logs.output[0])
+        self.assertIn('never edit or truncate it', logs.output[0])
+
+    def test_failing_log_handler_cannot_fail_publication_or_preflight(self):
+        failing_log_handler(self)  # diagnostics are best effort
+        with mock.patch.object(publication, '_remove', return_value=OSError(errno.EACCES, 'denied')):
+            check_capability(self.dest)
+            staged = reserve_staging(self.dest); staged.write_bytes(b'verified')
+            outcome = publish(staged, self.dest)
+            discard(staged)
+        self.assertEqual(self.dest.read_bytes(), b'verified')
+        self.assertEqual(outcome.leftover_staging, staged)
 
     def test_preflight_never_removes_a_link_name_it_did_not_create(self):
         squatter = SquattingMechanism()
@@ -217,6 +242,15 @@ class RenderLifecycleTests(unittest.TestCase):
         with mock.patch.object(publication, '_remove', return_value=OSError(errno.EACCES, 'denied')), \
                 warnings.catch_warnings(), self.assertLogs('calculogic_medialab.publication', 'WARNING'):
             warnings.simplefilter('error')
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.render(ffmpeg=self.fake_ffmpeg(fail))
+        self.assertFalse(self.out.exists())
+
+    def test_failing_log_handler_never_replaces_the_original_error(self):
+        def fail():
+            raise subprocess.CalledProcessError(1, 'ffmpeg')
+        failing_log_handler(self)
+        with mock.patch.object(publication, '_remove', return_value=OSError(errno.EACCES, 'denied')):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.render(ffmpeg=self.fake_ffmpeg(fail))
         self.assertFalse(self.out.exists())
