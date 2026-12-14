@@ -221,16 +221,27 @@ class RangeProjectionTests(unittest.TestCase):
 
 
 class ResultInvariantTests(unittest.TestCase):
+    def test_empty_results_keep_their_destination_domain(self):
+        mapping = readme_mapping()
+        self.assertEqual(mapping.forward(at(SRC, 47)).to_domain, EDT)
+        self.assertEqual(mapping.reverse(at(EDT, 52)).to_domain, SRC)
+        removed = mapping.project(TimeRange(SRC, 46, 50))
+        self.assertEqual((removed.fragments, removed.to_domain), ((), EDT))
+        self.assertEqual(TranslationMapping(SRC, EDT, ()).project(TimeRange(SRC, 0, 1)).to_domain, EDT)
+
     def test_point_lookup_invariants(self):
         query = at(SRC, 1)
+        out = DomainKey(DomainKind.OUTPUT, SCOPE)
+        self.assertEqual(PointLookup(query, EDT, ()).results, ())
         cases = {
-            'results not a tuple': lambda: PointLookup(query, [PointMapping('k1', at(EDT, 1))]),
-            'duplicate occurrence': lambda: PointLookup(query, (PointMapping('k1', at(EDT, 1)), PointMapping('k1', at(EDT, 2)))),
-            'result in query domain': lambda: PointLookup(query, (PointMapping('k1', at(SRC, 1)),)),
-            'mixed result domains': lambda: PointLookup(query, (PointMapping('k1', at(EDT, 1)),
-                                                               PointMapping('k2', at(DomainKey(DomainKind.OUTPUT, SCOPE), 1)))),
+            'results not a tuple': lambda: PointLookup(query, EDT, [PointMapping('k1', at(EDT, 1))]),
+            'duplicate occurrence': lambda: PointLookup(query, EDT, (PointMapping('k1', at(EDT, 1)), PointMapping('k1', at(EDT, 2)))),
+            'to_domain is query domain': lambda: PointLookup(query, SRC, ()),
+            'result outside to_domain': lambda: PointLookup(query, EDT, (PointMapping('k1', at(out, 1)),)),
+            'mixed result domains': lambda: PointLookup(query, EDT, (PointMapping('k1', at(EDT, 1)), PointMapping('k2', at(out, 1)))),
+            'to_domain not a key': lambda: PointLookup(query, 'edited', ()),
             'empty occurrence': lambda: PointMapping('', at(EDT, 1)),
-            'query not a time': lambda: PointLookup(1, ()),
+            'query not a time': lambda: PointLookup(1, EDT, ()),
         }
         for name, build in cases.items():
             with self.subTest(name), self.assertRaises(ValueError):
@@ -243,20 +254,25 @@ class ResultInvariantTests(unittest.TestCase):
     def test_range_projection_must_cover_the_query_exactly(self):
         query = TimeRange(SRC, 0, 4)
         frag = RangeFragment('k1', TimeRange(SRC, 1, 2), TimeRange(EDT, 0, 1))
-        valid = RangeProjection(query, (frag,), (TimeRange(SRC, 0, 1), TimeRange(SRC, 2, 4)))
+        out = DomainKey(DomainKind.OUTPUT, SCOPE)
+        valid = RangeProjection(query, EDT, (frag,), (TimeRange(SRC, 0, 1), TimeRange(SRC, 2, 4)))
         self.assertEqual(valid.unmapped[1], TimeRange(SRC, 2, 4))
+        overlapping = RangeProjection(TimeRange(SRC, 1, 2), EDT, (frag, RangeFragment('k2', TimeRange(SRC, 1, 2), TimeRange(EDT, 5, 6))), ())
+        self.assertEqual(len(overlapping.fragments), 2)
         cases = {
-            'gap left uncovered': (query, (frag,), (TimeRange(SRC, 0, 1),)),
-            'unmapped overlaps fragment': (query, (frag,), (TimeRange(SRC, 0, 2), TimeRange(SRC, 2, 4))),
-            'unmapped not maximal': (query, (frag,), (TimeRange(SRC, 0, 1), TimeRange(SRC, 2, 3), TimeRange(SRC, 3, 4))),
-            'unmapped out of order': (query, (frag,), (TimeRange(SRC, 2, 4), TimeRange(SRC, 0, 1))),
-            'fragment outside query': (TimeRange(SRC, 1, 2), (RangeFragment('k1', TimeRange(SRC, 1, 3), TimeRange(EDT, 0, 2)),), ()),
-            'fragment in another domain': (query, (RangeFragment('k1', TimeRange(EDT, 1, 2), TimeRange(SRC, 0, 1)),),
+            'gap left uncovered': (query, EDT, (frag,), (TimeRange(SRC, 0, 1),)),
+            'unmapped overlaps fragment': (query, EDT, (frag,), (TimeRange(SRC, 0, 2), TimeRange(SRC, 2, 4))),
+            'unmapped not maximal': (query, EDT, (frag,), (TimeRange(SRC, 0, 1), TimeRange(SRC, 2, 3), TimeRange(SRC, 3, 4))),
+            'unmapped out of order': (query, EDT, (frag,), (TimeRange(SRC, 2, 4), TimeRange(SRC, 0, 1))),
+            'fragment outside query': (TimeRange(SRC, 1, 2), EDT, (RangeFragment('k1', TimeRange(SRC, 1, 3), TimeRange(EDT, 0, 2)),), ()),
+            'fragment in another domain': (query, SRC, (RangeFragment('k1', TimeRange(EDT, 1, 2), TimeRange(SRC, 0, 1)),),
                                            (TimeRange(SRC, 0, 4),)),
-            'duplicate occurrence': (query, (frag, RangeFragment('k1', TimeRange(SRC, 1, 2), TimeRange(EDT, 5, 6))),
+            'fragment outside to_domain': (query, out, (frag,), (TimeRange(SRC, 0, 1), TimeRange(SRC, 2, 4))),
+            'to_domain is query domain': (TimeRange(SRC, 0, 1), SRC, (), (TimeRange(SRC, 0, 1),)),
+            'duplicate occurrence': (query, EDT, (frag, RangeFragment('k1', TimeRange(SRC, 1, 2), TimeRange(EDT, 5, 6))),
                                      (TimeRange(SRC, 0, 1), TimeRange(SRC, 2, 4))),
-            'covers beyond query': (TimeRange(SRC, 1, 2), (frag,), (TimeRange(SRC, 2, 3),)),
-            'lists not tuples': (query, [frag], [TimeRange(SRC, 0, 1), TimeRange(SRC, 2, 4)]),
+            'covers beyond query': (TimeRange(SRC, 1, 2), EDT, (frag,), (TimeRange(SRC, 2, 3),)),
+            'lists not tuples': (query, EDT, [frag], [TimeRange(SRC, 0, 1), TimeRange(SRC, 2, 4)]),
         }
         for name, args in cases.items():
             with self.subTest(name), self.assertRaises(ValueError):

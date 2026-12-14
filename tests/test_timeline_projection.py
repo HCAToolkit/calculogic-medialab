@@ -10,11 +10,12 @@ import unittest
 from fractions import Fraction
 from calculogic_medialab.editing import EditPlan, edit_mapping, plan_source_binding
 from calculogic_medialab.identity import EvidenceOutcome, FileLocator, SizeMtimeEvidence, SourceBinding
-from calculogic_medialab.mapping import PointMapping, RangeFragment
-from calculogic_medialab.projection import (BindingStatus, LocatorRelation, ProjectionBasis, Retention,
+from calculogic_medialab.mapping import PointMapping, RangeFragment, RangeProjection, TranslationMapping
+from calculogic_medialab.projection import (NOT_CHECKED, BindingStatus, LocatorRelation, ObservationProjection,
+                                            ProjectionBasis, Retention, TranscriptFragment, TranscriptProjection,
                                             assess_transcript_binding, project_transcript)
 from calculogic_medialab.temporal import DomainKind, MediaTime, OperationScope, SourceRange, TimeRange
-from calculogic_medialab.transcription import (TranscriptProvenance, transcript_observations,
+from calculogic_medialab.transcription import (TranscriptObservation, TranscriptProvenance, transcript_observations,
                                                transcript_provenance)
 
 LOCATOR = os.path.abspath('synthetic-source.mp4')
@@ -66,10 +67,20 @@ class EditMappingTests(unittest.TestCase):
         self.assertNotEqual(first.from_domain, second.from_domain)
         with self.assertRaises(ValueError):
             first.forward(MediaTime(second.from_domain, 31))
-        scope = OperationScope('caller scope')
-        self.assertIs(edit_mapping(readme_plan(), scope).from_domain.scope, scope)
-        with self.assertRaises(ValueError):
-            edit_mapping(readme_plan(), 'scope')
+
+    def test_different_plans_never_share_domains(self):
+        # Review of PR #25: a caller-supplied scope let two different plans share domain keys.
+        plan_a = readme_plan()
+        plan_b = readme_plan(source=OTHER_LOCATOR, keep=(SourceRange(0, 1000),))
+        a, b = edit_mapping(plan_a), edit_mapping(plan_b)
+        self.assertNotEqual(a.from_domain, b.from_domain)
+        self.assertNotEqual(a.to_domain, b.to_domain)
+        for call in (lambda: b.forward(MediaTime(a.from_domain, Fraction(1, 2))),
+                     lambda: b.reverse(MediaTime(a.to_domain, Fraction(1, 2)))):
+            with self.subTest(call=call), self.assertRaises(ValueError):
+                call()
+        with self.assertRaises(TypeError):
+            edit_mapping(plan_a, OperationScope('caller scope'))
 
     def test_lookups_through_the_plan_mapping(self):
         mapping = edit_mapping(readme_plan())
@@ -116,14 +127,54 @@ class TranscriptReaderTests(unittest.TestCase):
                 self.assertEqual(dict(observations[1].record), SEGMENTS[1])
                 self.assertEqual(transcript_provenance(document), TranscriptProvenance('ffmpeg_whisper', 'segment', OFFSET))
 
-    def test_records_are_read_only_copies(self):
-        document = transcript()
+    def test_records_are_detached_copies_at_every_depth(self):
+        # Review of PR #25: nested values were mutable through a read-only outer mapping.
+        nested = dict(segment(31000, 35000, 'nested'), language={'code': 'en'}, metadata={'tags': ['a'], 'score': 1})
+        document = transcript(segments=(nested,))
         observation = transcript_observations(document)[0]
-        with self.assertRaises(TypeError):
-            observation.record['text'] = 'changed'
-        document['segments'][0]['text'] = 'changed after reading'
-        self.assertEqual(observation.record['text'], 'fully retained')
-        self.assertEqual(observation.text, 'fully retained')
+        record = observation.record
+        record['text'] = 'changed'
+        record['language']['code'] = 'fr'
+        record['metadata']['tags'].append('b')
+        record['metadata']['extra'] = True
+        self.assertEqual(observation.record, nested)
+        self.assertIsNot(observation.record, observation.record)
+        document['segments'][0]['language']['code'] = 'de'
+        document['segments'][0]['metadata']['tags'].append('c')
+        self.assertEqual(observation.record, nested)
+        self.assertEqual(observation.text, 'nested')
+
+    def test_extra_fields_are_kept(self):
+        extra = dict(segment(31000, 35000, 'extra'), speaker=None, confidence=[0.5, {'n': 2}])
+        self.assertEqual(transcript_observations(transcript(segments=(extra,)))[0].record, extra)
+
+    def test_entry_that_cannot_be_json_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'segment 0'):
+            transcript_observations(transcript(segments=(dict(segment(31000, 35000, 'x'), tags={'a'}),)))
+
+    def test_observation_and_provenance_invariants(self):
+        good = transcript_observations(transcript())[0]
+        self.assertEqual(TranscriptObservation(good.index, good.source_range, good.text, good.snapshot), good)
+        observation_cases = {
+            'bool index': lambda: TranscriptObservation(True, good.source_range, good.text, good.snapshot),
+            'negative index': lambda: TranscriptObservation(-1, good.source_range, good.text, good.snapshot),
+            'range not SourceRange': lambda: TranscriptObservation(0, (31000, 35000), good.text, good.snapshot),
+            'text not a string': lambda: TranscriptObservation(0, good.source_range, None, good.snapshot),
+            'range disagrees with record': lambda: TranscriptObservation(0, SourceRange(31000, 36000), good.text, good.snapshot),
+            'text disagrees with record': lambda: TranscriptObservation(0, good.source_range, 'other', good.snapshot),
+            'snapshot not JSON': lambda: TranscriptObservation(0, good.source_range, good.text, '{not json'),
+            'snapshot not an object': lambda: TranscriptObservation(0, good.source_range, good.text, '[]'),
+            'snapshot not a string': lambda: TranscriptObservation(0, good.source_range, good.text, dict(SEGMENTS[0])),
+        }
+        provenance_cases = {
+            'empty provider': lambda: TranscriptProvenance('', 'segment', 0),
+            'word granularity': lambda: TranscriptProvenance('ffmpeg_whisper', 'word', 0),
+            'bool offset': lambda: TranscriptProvenance('ffmpeg_whisper', 'segment', False),
+            'negative offset': lambda: TranscriptProvenance('ffmpeg_whisper', 'segment', -1),
+        }
+        for name, build in {**observation_cases, **provenance_cases}.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                build()
 
     def test_empty_segment_list_gives_no_observations(self):
         self.assertEqual(transcript_observations(transcript(segments=())), ())
@@ -201,6 +252,20 @@ class BindingAssessmentTests(unittest.TestCase):
         other_place = self.assess(transcript(locator=OTHER_LOCATOR, evidence=SizeMtimeEvidence(2, 3)))
         self.assertIs(other_place.status, BindingStatus.CONTRADICTED)
 
+    def test_current_evidence_not_checked_is_distinct_from_unavailable(self):
+        # Review of PR #25: None meant both "not observed" and "observation returned nothing".
+        not_checked = self.assess(transcript(), current=NOT_CHECKED)
+        self.assertIsNone(not_checked.current_check)
+        self.assertIs(not_checked.status, BindingStatus.CORROBORATED)
+        self.assertIs(self.assess(transcript(), current=None).current_check.outcome, EvidenceOutcome.UNAVAILABLE)
+        with self.assertRaises(TypeError):
+            assess_transcript_binding(readme_plan(), transcript())
+
+    def test_v2_without_recorded_evidence_is_unverified(self):
+        assessment = self.assess(transcript(evidence=None))
+        self.assertIs(assessment.recorded.outcome, EvidenceOutcome.INSUFFICIENT)
+        self.assertIs(assessment.status, BindingStatus.UNVERIFIED)
+
     def test_v1_transcript_is_unverified(self):
         for locator in (LOCATOR, OTHER_LOCATOR):
             with self.subTest(locator=locator):
@@ -217,6 +282,7 @@ class BindingAssessmentTests(unittest.TestCase):
 
     def test_invalid_inputs_rejected(self):
         for build in (lambda: self.assess(transcript(), current=(1000, 123)),
+                      lambda: self.assess(transcript(), current='not checked'),
                       lambda: self.assess(transcript(), plan=readme_plan().to_dict()),
                       lambda: self.assess(dict(transcript(), version=3))):
             with self.subTest(build=build), self.assertRaises(ValueError):
@@ -252,15 +318,34 @@ class AuthorizationTests(unittest.TestCase):
             with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, 'bool'):
                 project_transcript(plan, document, assessment, assert_same_source=flag)
 
-    def test_assessment_must_belong_to_the_plan_and_transcript(self):
+    def test_assessment_must_compare_the_same_recorded_bindings(self):
         plan, document = readme_plan(), transcript()
         assessment = assess_transcript_binding(plan, document, EVIDENCE)
         other_plan = readme_plan(source=OTHER_LOCATOR)
         for call in (lambda: project_transcript(other_plan, document, assessment, assert_same_source=True),
-                     lambda: project_transcript(plan, transcript(1), assessment, assert_same_source=True),
-                     lambda: project_transcript(plan, document, 'corroborated')):
-            with self.subTest(call=call), self.assertRaises(ValueError):
+                     lambda: project_transcript(plan, transcript(1), assessment, assert_same_source=True)):
+            with self.subTest(call=call), self.assertRaisesRegex(ValueError, 'recorded source binding'):
                 call()
+        with self.assertRaises(ValueError):
+            project_transcript(plan, document, 'corroborated')
+
+    def test_assessment_is_reusable_for_the_same_recorded_bindings(self):
+        # An assessment compares recorded bindings, not whole artifacts (review of PR #25).
+        plan, document = readme_plan(), transcript()
+        assessment = assess_transcript_binding(plan, document, NOT_CHECKED)
+        other_cut = readme_plan(keep=(SourceRange(31000, 35000),))
+        other_segments = transcript(segments=(segment(56000, 57000, 'other transcript'),))
+        projection = project_transcript(other_cut, other_segments, assessment)
+        self.assertIs(projection.basis, ProjectionBasis.CORROBORATED)
+        self.assertEqual([s.occurrence for s in projection.mapping.segments], ['k1'])
+        self.assertEqual(projection.observations[0].retention, Retention.REMOVED)
+
+    def test_assertion_is_per_call_only(self):
+        plan, document = readme_plan(), transcript(1)
+        assessment = assess_transcript_binding(plan, document, EVIDENCE)
+        project_transcript(plan, document, assessment, assert_same_source=True)
+        with self.assertRaisesRegex(ValueError, 'unverified'):
+            project_transcript(plan, document, assessment)
 
 
 class TranscriptProjectionTests(unittest.TestCase):
@@ -339,6 +424,47 @@ class TranscriptProjectionTests(unittest.TestCase):
                                           for f in o.fragments], [(u.start, u.end) for u in o.unmapped])
                            for o in p.observations]
         self.assertEqual(shape(first), shape(second))
+
+    def test_result_constructors_reject_contradictions(self):
+        # Review of PR #25: projection results were constructible in contradictory states.
+        unverified = self.project(transcript(1))
+        corroborated = project_transcript(readme_plan(), transcript(), assess_transcript_binding(readme_plan(), transcript(), EVIDENCE))
+        crossing = corroborated.observations[1]
+        retained = corroborated.observations[0]
+        mapping = corroborated.mapping
+        foreign = edit_mapping(readme_plan())
+        fields = lambda p: (p.assessment, p.basis, p.provenance, p.mapping, p.observations)
+        self.assertEqual(TranscriptProjection(*fields(corroborated)), corroborated)
+        self.assertEqual(TranscriptProjection(*fields(unverified)), unverified)
+
+        def replace(p, **changes):
+            values = dict(zip(('assessment', 'basis', 'provenance', 'mapping', 'observations'), fields(p)))
+            values.update(changes)
+            return lambda: TranscriptProjection(**values)
+
+        tampered_fragment = RangeFragment('k1', TimeRange(mapping.from_domain, 31, 35), TimeRange(mapping.to_domain, 2, 6))
+        tampered = ObservationProjection(retained.observation, RangeProjection(
+            retained.projection.query, mapping.to_domain, (tampered_fragment,), ()))
+        cases = {
+            'corroborated basis, unverified assessment': replace(unverified, basis=ProjectionBasis.CORROBORATED),
+            'asserted basis, corroborated assessment': replace(corroborated, basis=ProjectionBasis.ASSERTED),
+            'observations out of order': replace(corroborated, observations=tuple(reversed(corroborated.observations))),
+            'observation missing': replace(corroborated, observations=corroborated.observations[1:]),
+            'observations not a tuple': replace(corroborated, observations=list(corroborated.observations)),
+            'projection disagrees with mapping': replace(corroborated, observations=(tampered,) + corroborated.observations[1:]),
+            'projection from another mapping': replace(corroborated, mapping=foreign),
+            'mapping not source to edited': replace(corroborated, mapping=mapping.inverse()),
+            'offset disagrees with samples': replace(corroborated, provenance=TranscriptProvenance('ffmpeg_whisper', 'segment', OFFSET + 1)),
+            'assessment not an assessment': replace(corroborated, assessment='corroborated'),
+            'basis not a basis': replace(corroborated, basis='corroborated'),
+            'observation projection, other query': lambda: ObservationProjection(retained.observation, crossing.projection),
+            'observation projection, not a projection': lambda: ObservationProjection(retained.observation, None),
+            'fragment outside observation': lambda: TranscriptFragment(retained.observation, crossing.projection.fragments[1]),
+            'fragment not a fragment': lambda: TranscriptFragment(retained.observation, 'k1'),
+        }
+        for name, build in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                build()
 
     def test_malformed_segments_rejected_before_projection(self):
         document = transcript()
