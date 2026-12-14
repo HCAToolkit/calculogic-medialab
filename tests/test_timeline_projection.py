@@ -459,6 +459,10 @@ class TranscriptProjectionTests(unittest.TestCase):
             'offset disagrees with samples': replace(corroborated, provenance=TranscriptProvenance('ffmpeg_whisper', 'segment', OFFSET + 1)),
             'assessment not an assessment': replace(corroborated, assessment='corroborated'),
             'basis not a basis': replace(corroborated, basis='corroborated'),
+            'observation without sample times': replace(corroborated, observations=(ObservationProjection(
+                TranscriptObservation(0, retained.observation.source_range, retained.observation.text,
+                                      '{"source_start_ms": 31000, "source_end_ms": 35000, "text": "fully retained"}'),
+                retained.projection),) + corroborated.observations[1:]),
             'observation projection, other query': lambda: ObservationProjection(retained.observation, crossing.projection),
             'observation projection, not a projection': lambda: ObservationProjection(retained.observation, None),
             'fragment outside observation': lambda: TranscriptFragment(retained.observation, crossing.projection.fragments[1]),
