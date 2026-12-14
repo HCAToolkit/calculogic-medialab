@@ -1,6 +1,9 @@
 """Import FFmpeg Whisper segment observations with explicit source mapping."""
+import copy
 import json
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from .identity import FileLocator, SourceBinding, check_evidence
 from .media import observe_file_evidence, observe_regular_file, resolve_source_file
 from .temporal import SourceRange
@@ -32,12 +35,17 @@ def import_whisper_ndjson(path, source, sample_start_ms):
             'segments': observations}
 
 
-def transcript_source_binding(document):
-    """The source binding a v1 or v2 transcript recorded. v1 recorded a locator only: no evidence is fabricated.
-    Only the version and source are read; segments are not validated here."""
+def _transcript_version(document):
     version = document.get('version') if isinstance(document, dict) else None
     if type(version) is not int or version not in (1, 2):
         raise ValueError('Unsupported transcript contract')
+    return version
+
+
+def transcript_source_binding(document):
+    """The source binding a v1 or v2 transcript recorded. v1 recorded a locator only: no evidence is fabricated.
+    Only the version and source are read; segments are not validated here."""
+    version = _transcript_version(document)
     if version == 1:
         return SourceBinding(FileLocator(document['source']))
     return SourceBinding.from_dict(document['source'])
@@ -49,3 +57,70 @@ def check_transcript_source(document):
     if binding.evidence is None:  # insufficient whatever the locator holds, so it is not read
         return check_evidence(None, None)
     return check_evidence(binding.evidence, observe_file_evidence(binding.locator))
+
+
+# Segment observations for consumers (issue #24, S5d); docs/ARCHITECTURE.md (transcription.py).
+# Each reader validates only what it returns and never modifies the document.
+
+@dataclass(frozen=True)
+class TranscriptProvenance:
+    provider: str
+    timing_granularity: str
+    sample_offset_ms: int
+
+
+@dataclass(frozen=True)
+class TranscriptObservation:
+    """One recognizer segment as recorded. `record` is a read-only deep copy of the original entry."""
+    index: int
+    source_range: SourceRange
+    text: str
+    record: MappingProxyType
+
+
+def _field(document, field, where='transcript'):
+    try:
+        return document[field]
+    except KeyError:
+        raise ValueError(f'Expected {field} in {where}') from None
+
+
+def transcript_provenance(document):
+    """Provider provenance of a v1 or v2 transcript. Only segment granularity is supported: no word timing."""
+    _transcript_version(document)
+    provider = _field(document, 'provider')
+    if type(provider) is not str or not provider:
+        raise ValueError(f'Expected a nonempty provider, not {provider!r}')
+    granularity = _field(document, 'timing_granularity')
+    if granularity != 'segment':
+        raise ValueError(f'Expected segment timing granularity, not {granularity!r}')
+    offset = _field(document, 'sample_offset_ms')
+    if type(offset) is not int or offset < 0:
+        raise ValueError(f'Expected a nonnegative integer sample_offset_ms, not {offset!r}')
+    return TranscriptProvenance(provider, granularity, offset)
+
+
+def transcript_observations(document):
+    """The segments of a v1 or v2 transcript, in document order, with the consumed fields validated:
+    integer sample and source ranges, source = sample + sample_offset_ms, and string text."""
+    offset = transcript_provenance(document).sample_offset_ms
+    segments = _field(document, 'segments')
+    if type(segments) is not list:
+        raise ValueError('Expected segments as a list')
+    observations = []
+    for index, item in enumerate(segments):
+        where = f'segment {index}'
+        if not isinstance(item, dict):
+            raise ValueError(f'Expected {where} as an object')
+        try:
+            sample = SourceRange(_field(item, 'sample_start_ms', where), _field(item, 'sample_end_ms', where))
+            source = SourceRange(_field(item, 'source_start_ms', where), _field(item, 'source_end_ms', where))
+        except ValueError as exc:
+            raise ValueError(f'Invalid times in {where}: {exc}') from None
+        if (source.start_ms, source.end_ms) != (sample.start_ms + offset, sample.end_ms + offset):
+            raise ValueError(f'Source times in {where} are not its sample times plus sample_offset_ms')
+        text = _field(item, 'text', where)
+        if not isinstance(text, str):
+            raise ValueError(f'Expected text as a string in {where}')
+        observations.append(TranscriptObservation(index, source, text, MappingProxyType(copy.deepcopy(item))))
+    return tuple(observations)

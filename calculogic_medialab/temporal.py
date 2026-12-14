@@ -27,7 +27,7 @@ class SourceRange:
 
 # Exact temporal values (issue #16, S5a). Contract: docs/ARCHITECTURE.md (temporal.py) and
 # docs/TEMPORAL_AND_MEDIA_IDENTITY.md sections 3.4-3.6. Pure values with no I/O; SourceRange above
-# and the v1 plan keep their own millisecond contract. Domain keys and mappings belong to S5d.
+# and the v1 plan keep their own millisecond contract. Domain values follow at the end of this module (S5d).
 
 def _exact_rational(value, what):
     """Unit-neutral exact number: int (not bool) or Fraction, as a Fraction."""
@@ -191,3 +191,79 @@ class FrameGrid:
         residuals = (self._boundary(first) - start, self._boundary(last) - end)
         outcome = ConversionOutcome.EXACT if residuals == (0, 0) else ConversionOutcome.QUANTIZED
         return result(outcome, cells=(first, last), start_residual=residuals[0], end_residual=residuals[1])
+
+
+# Time domains (issue #24, S5d). Contract: docs/ARCHITECTURE.md (temporal.py) and
+# docs/TEMPORAL_AND_MEDIA_IDENTITY.md sections 3.1, 3.2 and 3.7. Temporal values treat a domain key as an
+# opaque comparable value and do not depend on identity or provider modules.
+
+class DomainKind(Enum):
+    """The kinds of time domain in section 3.2. A kind names a domain's role; it carries no behavior."""
+    SAMPLE = 'sample'
+    SOURCE = 'source'
+    SESSION = 'session'
+    EDITED = 'edited'
+    OUTPUT = 'output'
+    PUBLISHED = 'published'
+
+
+@dataclass(frozen=True, eq=False)
+class OperationScope:
+    """An operation-local scope: equal only to itself, so equal labels never make scopes equal.
+    It lives as long as one operation's objects and is never serialized, never a path or stat tuple and
+    never an asset or revision identity; it stands in while revision identity (U4) is undecided."""
+    label: str
+
+    def __post_init__(self):
+        if type(self.label) is not str or not self.label:
+            raise ValueError(f'Expected a nonempty display label for an operation scope, not {self.label!r}')
+
+
+@dataclass(frozen=True)
+class DomainKey:
+    """One time domain: equal only for the same kind and the same scope object."""
+    kind: DomainKind
+    scope: OperationScope
+
+    def __post_init__(self):
+        if not isinstance(self.kind, DomainKind):
+            raise ValueError(f'Expected a DomainKind, not {self.kind!r}')
+        if not isinstance(self.scope, OperationScope):
+            raise ValueError(f'Expected an OperationScope, not {self.scope!r}')
+
+
+def _domain_key(domain):
+    if not isinstance(domain, DomainKey):
+        raise ValueError(f'Expected a DomainKey, not {domain!r}')
+    return domain
+
+
+@dataclass(frozen=True)
+class MediaTime:
+    """An exact time in one domain. Bounds (for example non-negative) belong to each domain's producer."""
+    domain: DomainKey
+    seconds: Fraction
+
+    def __post_init__(self):
+        _domain_key(self.domain)
+        object.__setattr__(self, 'seconds', exact_seconds(self.seconds))
+
+
+@dataclass(frozen=True)
+class TimeRange:
+    """A half-open, nonempty, exact range [start, end) in one domain. Removed material is never an empty range."""
+    domain: DomainKey
+    start: Fraction
+    end: Fraction
+
+    def __post_init__(self):
+        _domain_key(self.domain)
+        start, end = exact_seconds(self.start), exact_seconds(self.end)
+        if not start < end:
+            raise ValueError(f'Expected a nonempty half-open range, not [{start}, {end})')
+        object.__setattr__(self, 'start', start)
+        object.__setattr__(self, 'end', end)
+
+    @property
+    def duration(self):
+        return self.end - self.start
