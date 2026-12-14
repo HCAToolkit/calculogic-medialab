@@ -136,7 +136,10 @@ A dependency-light local CLI inspects media, creates explicit source-relative ed
       - The value validates itself when constructed:
         - `index` is a non-negative integer, not `bool`;
         - `source_range` is a `SourceRange`, and `text` is a string;
-        - the snapshot is a JSON object whose `source_start_ms`, `source_end_ms` and `text` equal `source_range` and `text`.
+        - the snapshot is a JSON object that passes the same recorded-segment validation as the reader: its `sample_start_ms`, `sample_end_ms`, `source_start_ms` and `source_end_ms` form `SourceRange`s, so each is an `int` (not `bool` or `float`), non-negative, and each range is nonempty; its `text` is a string. Missing fields raise `ValueError`;
+        - the recorded source range, as a `SourceRange`, equals `source_range`, and the recorded text equals `text`. Values that are merely equal, such as `31000.0` or `False`, are rejected by the validation above, not accepted by equality.
+
+        `sample_range` returns the recorded sample range as a `SourceRange`. The validation is one function in `transcription.py`, shared by the reader and the constructor.
 
         The sample → source check needs `sample_offset_ms`, so the reader and `TranscriptProjection` make it.
 - `projection.py` (issue #24, S5d): read-only transcript projection onto an edit plan's edited timeline. It is pure: it reads no file. Current evidence is observed by the caller through `media.observe_file_evidence`, so collecting evidence stays in `media.py`.
@@ -171,13 +174,15 @@ A dependency-light local CLI inspects media, creates explicit source-relative ed
   - `retention` is `retained` (no unmapped part), `removed` (no fragment) or `partially_retained` (both).
   - `fragments` are `TranscriptFragment(observation, fragment)` values. Each references its original observation and its mapping occurrence, and they are ordered by observation, then segment order.
   - **Result invariants.** A result value cannot be constructed in a contradictory state; each checks only its own fields:
-    - `TranscriptFragment`: the fragment's `from_range` lies within the observation's source range.
-    - `ObservationProjection`: the projection's query is exactly the observation's source range, in seconds.
+    - `TranscriptFragment`: the fragment maps a `source`-kind domain to an `edited`-kind domain, and its `from_range` lies within the observation's source range.
+    - `ObservationProjection`: the projection's query is in a `source`-kind domain and is exactly the observation's source range, in seconds; its `to_domain` is `edited`-kind.
+
+      These standalone checks cover domain kinds only. Whether the domains are this plan's mapping's is checked by `TranscriptProjection`, which compares every projection with its mapping.
     - `TranscriptProjection`:
       - the basis is `corroborated` exactly when the assessment's status is `corroborated`, and `asserted` otherwise;
       - the mapping is source → edited;
       - observation indices are `0, 1, …` in order;
-      - each observation's recorded sample times plus the provenance's `sample_offset_ms` equal its source range;
+      - each observation's `sample_range` plus the provenance's `sample_offset_ms` equals its source range (the ranges themselves are already valid, from the observation's own checks);
       - each range projection is in the mapping's source domain and equals `mapping.project` of its own query, which checks destination domain, occurrences and translation against the mapping.
 
       A result is not proof that a caller made an assertion. It only cannot claim a basis that its own assessment contradicts.
