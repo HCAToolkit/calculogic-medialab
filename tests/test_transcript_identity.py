@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from calculogic_medialab.transcription import import_whisper_ndjson
 
 LINES = [{'start': 0, 'end': 1500, 'text': 'synthetic one', 'language': 'en'},
@@ -145,6 +146,25 @@ class IdentityValueTests(unittest.TestCase):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 self.id.SourceBinding.from_dict(data)
 
+    def test_evidence_check_validates_its_own_invariants(self):
+        # PR #21 review, P2: a result built directly cannot disagree with check_evidence.
+        O, Check, E = self.id.EvidenceOutcome, self.id.EvidenceCheck, self.id.SizeMtimeEvidence
+        a, b = E(21, 100), E(22, 100)
+        for outcome, recorded, observed in ((O.INSUFFICIENT, None, None), (O.INSUFFICIENT, None, a), (O.UNAVAILABLE, a, None),
+                                            (O.MISMATCH, a, b), (O.MATCH, a, E(21, 100))):
+            self.assertEqual(Check(outcome, recorded, observed), self.id.check_evidence(recorded, observed))
+        for outcome, recorded, observed in ((O.MATCH, None, None), (O.MATCH, a, b), (O.MISMATCH, a, a), (O.UNAVAILABLE, None, None),
+                                            (O.INSUFFICIENT, a, a), (O.MATCH, a, None), ('match', a, a),
+                                            (O.MATCH, a.to_dict(), a.to_dict()), (O.UNAVAILABLE, a, (21, 100))):
+            with self.subTest(outcome=outcome, recorded=recorded, observed=observed), self.assertRaises(ValueError):
+                Check(outcome, recorded, observed)
+
+    def test_shape_checks_raise_value_error_for_any_keys(self):
+        for data in ({1: 'x', 'kind': 'size_mtime', 'size_bytes': 1}, {None: 1, 'locator': '/x'}):
+            for reader in (self.id.SizeMtimeEvidence.from_dict, self.id.SourceBinding.from_dict):
+                with self.subTest(data=data, reader=reader.__qualname__), self.assertRaises(ValueError):
+                    reader(data)
+
 
 class EvidenceCollectionTests(unittest.TestCase):
     def test_observe_file_evidence(self):
@@ -158,6 +178,40 @@ class EvidenceCollectionTests(unittest.TestCase):
             self.assertIsNone(observe_file_evidence(FileLocator(str(d))))  # a directory is not a media file
             with self.assertRaises(ValueError):
                 observe_file_evidence(str(f))  # a locator value, not a bare path
+
+    def test_observe_regular_file_takes_evidence_from_a_regular_file_stat(self):
+        from calculogic_medialab.media import observe_regular_file
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d).resolve()
+            f = d / 'source.mp4'; f.write_bytes(b'synthetic')
+            self.assertEqual(observe_regular_file(f), evidence_of(f))
+            with self.assertRaisesRegex(ValueError, 'Expected a media file, not a directory or special file'):
+                observe_regular_file(d)
+            with self.assertRaises(FileNotFoundError):
+                observe_regular_file(d / 'missing.mp4')
+
+    def test_source_that_changes_after_resolution_gives_no_evidence(self):
+        # Deterministic stand-ins for a file that vanished, or became a directory, after it was resolved.
+        from calculogic_medialab.identity import FileLocator
+        from calculogic_medialab.media import observe_file_evidence
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d).resolve()
+            f = d / 'source.mp4'; f.write_bytes(b'synthetic')
+            for changed in (d / 'vanished.mp4', d):
+                with self.subTest(changed=changed.name), \
+                        mock.patch('calculogic_medialab.media.resolve_source_file', return_value=changed):
+                    self.assertIsNone(observe_file_evidence(FileLocator(str(f))))
+
+    def test_import_fails_if_the_source_changes_after_resolution(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d).resolve()
+            f = d / 'source.mp4'; f.write_bytes(b'synthetic')
+            ndjson = d / 'sample.whisper.ndjson'; ndjson.write_text(json.dumps(LINES[0]) + '\n', encoding='utf-8')
+            for changed, error in ((d / 'vanished.mp4', FileNotFoundError), (d, ValueError)):
+                with self.subTest(changed=changed.name), \
+                        mock.patch('calculogic_medialab.transcription.resolve_source_file', return_value=changed), \
+                        self.assertRaises(error):
+                    import_whisper_ndjson(ndjson, f, 0)
 
 
 class TranscriptSourceBindingTests(unittest.TestCase):
@@ -189,6 +243,17 @@ class TranscriptSourceBindingTests(unittest.TestCase):
         self.assertEqual(self.check(self.v1).outcome, O.INSUFFICIENT)  # even though the file is unchanged
         self.source.unlink()
         self.assertEqual(self.check(self.v1).outcome, O.INSUFFICIENT)
+
+    def test_no_recorded_evidence_is_checked_without_filesystem_access(self):
+        # PR #21 review, P1: insufficient first must also hold at the I/O boundary.
+        from calculogic_medialab.identity import EvidenceOutcome as O
+        v2_without_evidence = {**self.v2, 'source': {'locator': str(self.source), 'evidence': None}}
+        with mock.patch('calculogic_medialab.transcription.observe_file_evidence', side_effect=AssertionError('observed')) as observe:
+            for document in (self.v1, v2_without_evidence):
+                with self.subTest(version=document['version']):
+                    result = self.check(document)
+                    self.assertEqual((result.outcome, result.recorded, result.observed), (O.INSUFFICIENT, None, None))
+            observe.assert_not_called()
 
     def test_v2_round_trip(self):
         from calculogic_medialab.identity import FileLocator, SourceBinding

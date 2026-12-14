@@ -43,7 +43,7 @@ class SizeMtimeEvidence:
 
     @classmethod
     def from_dict(cls, data):
-        if not isinstance(data, dict) or sorted(data) != ['kind', 'mtime_ns', 'size_bytes'] or data['kind'] != cls.KIND:
+        if not isinstance(data, dict) or set(data) != {'kind', 'mtime_ns', 'size_bytes'} or data['kind'] != cls.KIND:
             raise ValueError(f'Expected {cls.KIND} evidence with kind, size_bytes and mtime_ns, not {data!r}')
         return cls(data['size_bytes'], data['mtime_ns'])
 
@@ -55,28 +55,37 @@ class EvidenceOutcome(Enum):
     MATCH = 'match'                # evidence agrees; with weak evidence, not proof of identical content
 
 
-@dataclass(frozen=True)
-class EvidenceCheck:
-    """An outcome with the evidence it was decided from. It binds, rebinds and rewrites nothing."""
-    outcome: EvidenceOutcome
-    recorded: SizeMtimeEvidence
-    observed: SizeMtimeEvidence
-
-
-def check_evidence(recorded, observed):
-    """Compare recorded evidence with evidence observed at a locator now (None: the locator gave none)."""
+def _outcome_for(recorded, observed):
+    """The one outcome rule, in order: insufficient, unavailable, mismatch, match."""
     for value in (recorded, observed):
         if value is not None and not isinstance(value, SizeMtimeEvidence):
             raise ValueError(f'Expected SizeMtimeEvidence or None, not {value!r}')
     if recorded is None:
-        outcome = EvidenceOutcome.INSUFFICIENT
-    elif observed is None:
-        outcome = EvidenceOutcome.UNAVAILABLE
-    elif recorded != observed:
-        outcome = EvidenceOutcome.MISMATCH
-    else:
-        outcome = EvidenceOutcome.MATCH
-    return EvidenceCheck(outcome, recorded, observed)
+        return EvidenceOutcome.INSUFFICIENT
+    if observed is None:
+        return EvidenceOutcome.UNAVAILABLE
+    return EvidenceOutcome.MISMATCH if recorded != observed else EvidenceOutcome.MATCH
+
+
+@dataclass(frozen=True)
+class EvidenceCheck:
+    """An outcome with the evidence it was decided from. It binds, rebinds and rewrites nothing.
+    Constructing one directly is checked against the same rule as check_evidence."""
+    outcome: EvidenceOutcome
+    recorded: SizeMtimeEvidence
+    observed: SizeMtimeEvidence
+
+    def __post_init__(self):
+        if not isinstance(self.outcome, EvidenceOutcome):
+            raise ValueError(f'Expected an EvidenceOutcome, not {self.outcome!r}')
+        expected = _outcome_for(self.recorded, self.observed)
+        if self.outcome is not expected:
+            raise ValueError(f'Outcome {self.outcome.value} contradicts the evidence, which gives {expected.value}')
+
+
+def check_evidence(recorded, observed):
+    """Compare recorded evidence with evidence observed at a locator now (None: the locator gave none)."""
+    return EvidenceCheck(_outcome_for(recorded, observed), recorded, observed)
 
 
 @dataclass(frozen=True)
@@ -97,7 +106,7 @@ class SourceBinding:
 
     @classmethod
     def from_dict(cls, data):
-        if not isinstance(data, dict) or sorted(data) != ['evidence', 'locator']:
+        if not isinstance(data, dict) or set(data) != {'evidence', 'locator'}:
             raise ValueError(f'Expected a source binding with locator and evidence, not {data!r}')
         evidence = None if data['evidence'] is None else SizeMtimeEvidence.from_dict(data['evidence'])
         return cls(FileLocator(data['locator']), evidence)

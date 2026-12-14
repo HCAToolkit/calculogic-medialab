@@ -1,8 +1,8 @@
 """Import FFmpeg Whisper segment observations with explicit source mapping."""
 import json
 from pathlib import Path
-from .identity import FileLocator, SizeMtimeEvidence, SourceBinding, check_evidence
-from .media import observe_file_evidence, resolve_source_file, source_signature
+from .identity import FileLocator, SourceBinding, check_evidence
+from .media import observe_file_evidence, observe_regular_file, resolve_source_file
 from .temporal import SourceRange
 
 
@@ -13,7 +13,8 @@ def import_whisper_ndjson(path, source, sample_start_ms):
     # Same regular-file rule as plans (media.py), checked before the observations are read.
     source_path = resolve_source_file(source)
     # The source as observed at import, not when the sample was extracted (docs/ARCHITECTURE.md, binding limits).
-    binding = SourceBinding(FileLocator(str(source_path)), SizeMtimeEvidence(**source_signature(source_path)))
+    # One stat supplies the evidence and shows it is still a regular file; if not, import fails.
+    binding = SourceBinding(FileLocator(str(source_path)), observe_regular_file(source_path))
     observations = []
     with Path(path).open(encoding='utf-8-sig') as f:
         for line in f:
@@ -45,4 +46,6 @@ def transcript_source_binding(document):
 def check_transcript_source(document):
     """Check the recorded binding against its locator now. Never rebinds and never modifies the document."""
     binding = transcript_source_binding(document)
+    if binding.evidence is None:  # insufficient whatever the locator holds, so it is not read
+        return check_evidence(None, None)
     return check_evidence(binding.evidence, observe_file_evidence(binding.locator))

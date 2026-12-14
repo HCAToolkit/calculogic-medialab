@@ -1,6 +1,8 @@
 """Inspect a local source without modifying it; owns source-file and probe-value validation."""
 import json
+import os
 import re
+import stat
 import subprocess
 from fractions import Fraction
 from pathlib import Path
@@ -54,13 +56,21 @@ def source_signature(source):
     return {'size_bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
 
 
+def observe_regular_file(path):
+    """Weak revision evidence from one stat of `path`, taken only if that same stat shows a regular file.
+    Coherent, not immutable: the file can change right after the stat."""
+    result = os.stat(path)  # follows symbolic links; OSError (for example a vanished file) propagates
+    if not stat.S_ISREG(result.st_mode):
+        raise ValueError(f'Expected a media file, not a directory or special file: {path}')
+    return SizeMtimeEvidence(result.st_size, result.st_mtime_ns)
+
+
 def observe_file_evidence(locator):
     """Weak revision evidence for the file at `locator` now, or None if the locator does not resolve to a
-    regular file (missing, a directory or a special file). Comparing evidence belongs to identity.py."""
+    regular file (missing, vanished, a directory or a special file). Comparing evidence belongs to identity.py."""
     if not isinstance(locator, FileLocator):
         raise ValueError(f'Expected a FileLocator, not {locator!r}')
     try:
-        path = resolve_source_file(locator.path)
+        return observe_regular_file(resolve_source_file(locator.path))
     except (OSError, ValueError):
         return None
-    return SizeMtimeEvidence(**source_signature(path))
