@@ -139,25 +139,32 @@ def _start(selection, path):
     return subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
+def _start_counter(process):
+    counter = _StderrCounter(process.stderr)
+    counter.start()
+    return counter
+
+
 def _finish(process, counter, terminate):
-    """Terminate (when asked and still running), reap the child and join the stderr reader. Runs on every
-    exit path, including a consumer exception and KeyboardInterrupt."""
+    """Terminate (when asked and still running), reap the child and join the stderr reader if it started.
+    Runs on every exit path from the moment the child exists, including a failure to create or start the
+    stderr reader, a consumer exception and KeyboardInterrupt."""
     try:
         if terminate and process.poll() is None:
             process.kill()
     finally:
         process.stdout.close()
         process.wait()
-        counter.join()
+        if counter is not None and counter.ident is not None:
+            counter.join()
         process.stderr.close()
 
 
 def _run_metadata_pass(path, pass_ref):
     process = _start(ffprobe_timing.METADATA_SELECTION, path)
-    counter = _StderrCounter(process.stderr)
-    counter.start()
-    normal = too_large = False
-    try:
+    counter, normal, too_large = None, False, False
+    try:  # the child is owned from here: every exit path below reaps it
+        counter = _start_counter(process)
         output, too_large = _read_limited(process.stdout, _METADATA_OUTPUT_LIMIT)
         normal = True
     finally:
@@ -176,10 +183,9 @@ def _run_packet_pass(path, aggregator, pass_ref):
         process = None
     if process is None:  # recorded, not raised: metadata observations are still returned
         return PassExecution(pass_ref, True, False, None, 0, StopReason.NO, False)
-    counter = _StderrCounter(process.stderr)
-    counter.start()
-    normal = False
-    try:
+    counter, normal = None, False
+    try:  # the child is owned from here: every exit path below reaps it
+        counter = _start_counter(process)
         for line in _bounded_lines(process.stdout):
             if line is _TOO_LONG:
                 aggregator.line_too_long()

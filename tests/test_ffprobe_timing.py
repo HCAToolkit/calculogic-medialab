@@ -258,6 +258,63 @@ class SideDataTests(unittest.TestCase):
         self.assertEqual([e.value for e in s.skip_samples_examples], [0, 1, 2])
 
 
+class ReviewInterpretationTests(unittest.TestCase):
+    """PO1-R1 (bounded side-data state within one packet) and PO1-R3 (conversion failures stay per field)."""
+
+    def test_many_distinct_values_in_one_packet_keep_constant_state(self):
+        aggregator = PacketAggregator((0,))
+        for line in (b'[PACKET]', b'stream_index=0', b'pts=1'):
+            aggregator.feed(line)
+
+        def sections(start, count):
+            for n in range(start, start + count):
+                for line in (b'[SIDE_DATA]', b'skip_samples=%d' % n, b'discard_padding=%d' % (n % 2),
+                             b'[/SIDE_DATA]'):
+                    aggregator.feed(line)
+        sections(0, 10)
+        baseline = BoundedStateTests.retained_size(aggregator)
+        sections(10, 100_000)  # 100,000 distinct skip_samples values in the same open packet
+        self.assertLessEqual(BoundedStateTests.retained_size(aggregator), baseline + 64)
+        aggregator.feed(b'[/PACKET]')
+        aggregator.end_of_output()
+        packets_, skip_examples, _ = aggregator.stream_packets(StreamRef(ObservationOperation.new(), 0), MS, True)
+        counts = {v.quantity: v.value for v in packets_ if isinstance(v, Measured)}
+        self.assertEqual((counts[Q.SIDE_DATA_CONFLICTS], counts[Q.SKIP_SAMPLES_PACKETS],
+                          counts[Q.DISCARD_PADDING_PACKETS]), (1, 0, 0))
+        self.assertEqual(skip_examples, ())
+
+    def test_malformed_takes_precedence_over_conflict_per_key(self):
+        s = observe(metadata_json(stream(0, 'audio', 'opus')), packets(
+            packet(0, 1, side=[[('skip_samples', 1)], [('skip_samples', 2)], [('skip_samples', 'x')],
+                               [('discard_padding', 4)], [('discard_padding', 4)]]))).stream(0)
+        self.assertEqual(values(s, Q.SIDE_DATA_MALFORMED, Q.SIDE_DATA_CONFLICTS, Q.SKIP_SAMPLES_PACKETS,
+                                Q.DISCARD_PADDING_PACKETS), (1, 0, 0, 1))
+
+    def test_unconvertible_numeric_text_is_malformed_for_that_field_only(self):
+        huge = '1' * 5000  # beyond Python's default integer string conversion limit
+        observed = dict((v.quantity, v) for v in interpret_metadata(metadata_json(stream(
+            0, start_time=huge, duration='0.' + huge, nb_frames=huge, sample_rate=huge, r_frame_rate=huge + '/1',
+            time_base='1/1000')), ObservationOperation.new()).streams[0][1])
+        for quantity in (Q.START_TIME, Q.DURATION, Q.NB_FRAMES, Q.SAMPLE_RATE, Q.R_FRAME_RATE):
+            self.assertEqual(observed[quantity].reason, UnknownReason.MALFORMED, quantity)
+        self.assertIsInstance(observed[Q.TIME_BASE], Reported)
+        text = metadata_json(stream(0)).decode().replace('"index": 0', '"index": 0, "start_pts": ' + huge)
+        start_pts = dict((v.quantity, v) for v in interpret_metadata(
+            text.encode(), ObservationOperation.new()).streams[0][1])[Q.START_PTS]
+        self.assertEqual(start_pts.reason, UnknownReason.MALFORMED)
+        with self.assertRaisesRegex(ObservationError, 'no valid index'):
+            interpret_metadata(text.replace('"index": 0', '"index": ' + huge).encode(), ObservationOperation.new())
+        # Packet values cannot reach the conversion limit: the 4096 line cap bounds them below it.
+        largest = huge[:4000]
+        video = observe(metadata_json(stream(0)), packets(packet(0, largest, 1, 1), packet(0, 2, 2, 1))).stream(0)
+        self.assertEqual(video.get(Q.MAX_PTS).value, ticks(int(largest)))
+
+    def test_probe_value_behavior_is_unchanged_for_unconvertible_text(self):
+        with self.assertRaises(ValueError) as caught:
+            probe_value({'v': '1' * 5000}, 'v')
+        self.assertNotIsInstance(caught.exception, ObservationError)
+
+
 class GrammarTests(unittest.TestCase):
     def aggregate(self, lines, declared=(0,)):
         aggregator = PacketAggregator(declared)

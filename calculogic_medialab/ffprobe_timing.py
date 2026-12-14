@@ -103,6 +103,29 @@ def _to_int(text):
         return None
 
 
+def _to_fraction(text):
+    """Fraction of decimal text already matched by _DECIMAL, or None when conversion fails (for example beyond
+    Python's integer digit limit). The failure stays a field-level result; no exception escapes."""
+    try:
+        return Fraction(text)
+    except ValueError:
+        return None
+
+
+class _Unconvertible:
+    """A JSON integer literal Python cannot convert (beyond its digit limit). It is not an int, so the field
+    that holds it is malformed; as a stream index it fails the operation like any other invalid index."""
+    __slots__ = ()
+
+
+_UNCONVERTIBLE = _Unconvertible()
+
+
+def _json_integer(text):
+    value = _to_int(text)
+    return _UNCONVERTIBLE if value is None else value
+
+
 # --- Metadata field contracts --------------------------------------------------------------------------------
 
 class _Rejected:
@@ -137,8 +160,8 @@ def _string_decimal(minimum=None):
     def parse(raw, time_base):
         if type(raw) is not str or not _DECIMAL.fullmatch(raw):
             return _MALFORMED
-        value = Fraction(raw)
-        if minimum is not None and value < minimum:
+        value = _to_fraction(raw)
+        if value is None or (minimum is not None and value < minimum):
             return _MALFORMED
         return value, ProviderText(raw)
     return parse
@@ -250,7 +273,7 @@ class MetadataInterpretation:
 
 def _parse_json(output):
     try:
-        return json.loads(output)
+        return json.loads(output, parse_int=_json_integer)
     except (ValueError, RecursionError):  # UnicodeDecodeError and JSONDecodeError are ValueErrors
         pass
     return _INVALID
@@ -365,6 +388,29 @@ class _Series:
             self.usable += 1
 
 
+class _SideDataField:
+    """One side-data key's state within one packet, across all its sections: absent (no valid value yet),
+    one valid value, conflict (a second, different valid value) or malformed (any section's value fails its
+    constraint). Malformed takes precedence over conflict. Constant size however many sections a packet has:
+    no value beyond the first is retained."""
+    __slots__ = ('value', 'conflict', 'malformed')
+
+    def __init__(self):
+        self.value = None
+        self.conflict = self.malformed = False
+
+    def add(self, raw):
+        value = _packet_int(raw)
+        if value is _ABSENT:
+            return
+        if value is _BAD or value < 0:
+            self.malformed = True
+        elif self.value is None:
+            self.value = value
+        elif value != self.value:
+            self.conflict = True
+
+
 class _SideData:
     """Per-key side-data aggregates of one stream."""
     __slots__ = ('packets', 'examples')
@@ -415,16 +461,18 @@ class _StreamAggregate:
                     self.end_malformed_duration += 1
         conflict = malformed = False
         for key in _SIDE_DATA_KEYS:
-            values, bad = side_values.get(key, ((), False))
-            if bad:
+            field = side_values.get(key)
+            if field is None:
+                continue
+            if field.malformed:
                 malformed = True
-            elif len(values) > 1:
+            elif field.conflict:
                 conflict = True
-            elif values:
+            elif field.value is not None:
                 side = self.side[key]
                 side.packets += 1
                 if len(side.examples) < MAX_SIDE_DATA_EXAMPLES:
-                    side.examples.append((ordinal, pts, next(iter(values))))
+                    side.examples.append((ordinal, pts, field.value))
         self.conflicts += conflict
         self.side_malformed += malformed
 
@@ -525,13 +573,10 @@ class PacketAggregator:
 
     def _close_section(self):
         for key, raw in self._section.items():
-            values, bad = self._side_values.get(key, (frozenset(), False))
-            value = _packet_int(raw)
-            if value is _BAD or (type(value) is int and value < 0):
-                bad = True
-            elif value is not _ABSENT:
-                values = values | {value}
-            self._side_values[key] = (values, bad)
+            field = self._side_values.get(key)
+            if field is None:
+                field = self._side_values[key] = _SideDataField()
+            field.add(raw)
         self._section = None
 
     def _close_record(self):

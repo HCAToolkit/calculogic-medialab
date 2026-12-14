@@ -242,6 +242,64 @@ class EvidenceBracketTests(FakeProviderTestCase):
         start.assert_not_called()
 
 
+class ReviewLifecycleTests(FakeProviderTestCase):
+    """PO1-R4: the child is owned from the moment it exists; exception context is precise."""
+
+    def assert_reaped_after_counter_failure(self, fail_on_call):
+        processes, real_start = [], media._start
+
+        def start(selection, path):
+            process = real_start(selection, path)
+            processes.append(process)
+            return process
+        calls = []
+        real_counter = media._start_counter
+
+        def start_counter(process):
+            calls.append(None)
+            if len(calls) == fail_on_call:
+                raise RuntimeError('cannot start thread')
+            return real_counter(process)
+        endless = {'repeat': {'template': '[PACKET]\nstream_index=0\npts={n}\n[/PACKET]\n', 'forever': True}}
+        with mock.patch.object(media, '_start', start), mock.patch.object(media, '_start_counter', start_counter):
+            with self.assertRaisesRegex(RuntimeError, 'cannot start thread'):
+                self.run_scenario(packets_=endless)
+        self.assertEqual(len(processes), fail_on_call)
+        self.assertTrue(all(process.returncode is not None for process in processes))
+        self.assertFalse([t for t in threading.enumerate() if t.name == 'ffprobe-stderr-counter' and t.is_alive()])
+
+    def test_stderr_reader_failure_in_the_metadata_pass_reaps_the_child(self):
+        self.assert_reaped_after_counter_failure(1)
+
+    def test_stderr_reader_failure_in_the_packet_pass_reaps_the_child(self):
+        self.assert_reaped_after_counter_failure(2)
+
+    def test_boundary_errors_attach_no_exception_of_their_own(self):
+        cases = [{'stdout': '{"streams": [{}]}'}, {'stdout': 'not json ' + SECRET}, {'stdout': VIDEO_AUDIO, 'exit': 1}]
+        for metadata in cases:
+            with self.subTest(metadata=metadata):
+                with self.assertRaises(ObservationError) as caught:
+                    self.run_scenario(metadata=metadata)
+                self.assertIsNone(caught.exception.__context__)
+                try:
+                    raise LookupError('the caller\'s own exception')
+                except LookupError as active:
+                    caller = active  # the except clause unbinds its own name on exit
+                    with self.assertRaises(ObservationError) as caught:
+                        self.run_scenario(metadata=metadata)
+                # Called inside the caller's handler, Python links the caller's own active exception, and
+                # only that: nothing the boundary caught or created is attached.
+                self.assertIs(caught.exception.__context__, caller)
+                self.assertIsNone(caller.__context__)
+                self.assertIsNone(caught.exception.__cause__)
+                self.assert_clean_failure_message(caught.exception)
+
+    def assert_clean_failure_message(self, error):
+        text = str(error) + repr(error.args)
+        for leaked in (SECRET, str(self.script), str(self.source), '-show_entries', 'fake_ffprobe'):
+            self.assertNotIn(leaked, text)
+
+
 class BoundaryPrivacyTests(FakeProviderTestCase):
     """Criterion 9 across the boundary: stderr is counted, never kept; the locator stays local."""
 

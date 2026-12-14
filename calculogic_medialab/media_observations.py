@@ -280,6 +280,9 @@ class Unknown:
         _check_coordinate(self.quantity, self.coordinate, required=False)
         if self.pass_ref is not None and not isinstance(self.pass_ref, PassRef):
             _fail('Expected a PassRef or None for an unknown value')
+        if self.coordinate is not None and self.pass_ref is not None and \
+                self.coordinate.operation != self.pass_ref.operation:
+            _fail(f'{self.quantity.label} has a coordinate and a pass of different operations')
 
 
 @dataclass(frozen=True)
@@ -415,6 +418,8 @@ class Measured:
             _fail('Expected a PassRef and a Qualification for a measured value')
         if self.qualification.pass_ref != self.pass_ref:
             _fail('A measured value and its qualification name different passes')
+        if self.coordinate is not None and self.coordinate.operation != self.pass_ref.operation:
+            _fail(f'{self.quantity.label} has a coordinate and a pass of different operations')
 
 
 @dataclass(frozen=True)
@@ -462,6 +467,18 @@ class Inferred:
         _check_coordinate(self.quantity, self.coordinate, required=True)
         if not isinstance(self.qualification, Qualification):
             _fail('Expected a Qualification for an inferred value')
+        operation = self.qualification.pass_ref.operation
+        if self.coordinate is not None and self.coordinate.operation != operation:
+            _fail(f'{self.quantity.label} has a coordinate and a qualification of different operations')
+        for item in inputs:
+            if isinstance(item, ContributingRecord):
+                if item.operation != operation:
+                    _fail(f'{self.quantity.label} rests on a record of another operation')
+                if self.coordinate is not None and self.coordinate.stream is not None and \
+                        item.stream != self.coordinate.stream:
+                    _fail(f'{self.quantity.label} rests on a record of a stream other than its coordinate')
+            elif any(op != operation for op in _value_operations(item)):
+                _fail(f'{self.quantity.label} has an input of another operation')
         if self.method is InferenceMethod.MAX_PTS_PLUS_DURATION:
             self._check_max_pts_plus_duration(inputs)
 
@@ -544,10 +561,14 @@ class SideDataExample:
         if not isinstance(self.pts, Ticks) and not (
                 isinstance(self.pts, Unknown) and self.pts.quantity is Quantity.PACKET_PTS):
             _fail('Expected Ticks or an Unknown packet_pts as a side-data example pts')
+        if isinstance(self.pts, Unknown) and (self.pts.coordinate is not None or self.pts.pass_ref is not None):
+            _fail('An unknown side-data example pts carries no references; its stream and pass hold them')
         _integer(self.value, 'a side-data value', minimum=0)
 
 
 MAX_SIDE_DATA_EXAMPLES = 3
+_METADATA_UNKNOWN_REASONS = frozenset((UnknownReason.NOT_REPORTED, UnknownReason.MALFORMED, UnknownReason.UNSUPPORTED))
+_PACKET_UNKNOWN_REASONS = frozenset((UnknownReason.INSUFFICIENT_RECORDS, UnknownReason.FAILED))
 
 
 def _check_examples(examples, what):
@@ -581,6 +602,7 @@ class StreamObservation:
         _check_examples(self.skip_samples_examples, 'skip_samples examples')
         _check_examples(self.discard_padding_examples, 'discard_padding examples')
         self._check_consistency()
+        self._check_variants()
 
     def get(self, quantity):
         for value in self.metadata + self.packets:
@@ -593,6 +615,36 @@ class StreamObservation:
         """The stream's reported TimeBase, or the Unknown that stands for it."""
         value = self.metadata[STREAM_METADATA_QUANTITIES.index(Quantity.TIME_BASE)]
         return value.value if isinstance(value, Reported) else Unknown(Quantity.TIME_BASE, value.reason)
+
+    def _check_variants(self):
+        """Which variants and unknown reasons each group can hold, and the availability rule within a stream."""
+        for value in self.metadata:
+            if not isinstance(value, (Reported, Unknown)):
+                _fail(f'Stream metadata {value.quantity.label} is reported or unknown')
+            if isinstance(value, Unknown) and value.reason not in _METADATA_UNKNOWN_REASONS:
+                _fail(f'Stream metadata {value.quantity.label} cannot be unknown as {value.reason.value}')
+        counts = []
+        for value in self.packets:
+            quantity = value.quantity
+            allowed = Inferred if quantity is Quantity.MAX_OBSERVED_PACKET_END else Measured
+            if not isinstance(value, (allowed, Unknown)):
+                _fail(f'Packet {quantity.label} is {allowed.__name__.lower()} or unknown')
+            if isinstance(value, Unknown) and value.reason not in _PACKET_UNKNOWN_REASONS:
+                _fail(f'Packet {quantity.label} cannot be unknown as {value.reason.value}')
+            if quantity.kind is QuantityKind.POSITION:
+                if value.coordinate is None or value.coordinate.system is not CoordinateSystem.DEMUXED_PACKET:
+                    _fail(f'Packet {quantity.label} is a position on the demuxed packet timeline')
+            else:
+                counts.append(value)
+        if any(isinstance(v, Unknown) for v in counts):
+            # No records in a pass that did not complete: every count and position is unknown as failed.
+            if not all(isinstance(v, Unknown) and v.reason is UnknownReason.FAILED for v in self.packets):
+                _fail('Packet counts are unknown only together, as failed, with every packet position')
+            return
+        packet_count = self.get(Quantity.PACKET_COUNT).value
+        for value in self.packets:
+            if isinstance(value, (Measured, Inferred)) and value.qualification.records_considered != packet_count:
+                _fail(f'{value.quantity.label} considers a number of records other than the packet count')
 
     def _check_consistency(self):
         operation = self.stream.operation
@@ -625,9 +677,6 @@ class StreamObservation:
             for example in examples:
                 if isinstance(example.pts, Ticks) and example.pts.time_base != expected_tb:
                     _fail('A side-data example has ticks in a time base other than the stream time base')
-                if isinstance(example.pts, Unknown) and example.pts.coordinate is not None and \
-                        example.pts.coordinate.stream != self.stream:
-                    _fail('A side-data example has a coordinate for another stream')
 
 
 @dataclass(frozen=True)
@@ -642,6 +691,10 @@ class FormatObservation:
         for value in self.values:
             if not isinstance(value, (Reported, Unknown)):
                 _fail('Format quantities are reported or unknown')
+            if getattr(value, 'coordinate', None) is not None:
+                _fail(f'Format {value.quantity.label} is reported, so it has no coordinate')
+            if isinstance(value, Unknown) and value.reason not in _METADATA_UNKNOWN_REASONS:
+                _fail(f'Format {value.quantity.label} cannot be unknown as {value.reason.value}')
             ref = _value_pass_ref(value)
             if ref is not None and (ref.operation != self.operation or ref.kind is not PassKind.METADATA):
                 _fail(f'{value.quantity.label} names a pass other than this operation\'s metadata pass')
@@ -742,9 +795,13 @@ class Provenance:
 
     def __post_init__(self):
         _text(self.provider, 'a provider name')
-        if type(self.tool_version) is not str and not (
-                isinstance(self.tool_version, Unknown) and self.tool_version.quantity.kind is QuantityKind.TEXT):
-            _fail('Expected validated text or an Unknown as a tool version')
+        version = self.tool_version
+        if type(version) is not str and not (
+                isinstance(version, Unknown) and version.quantity is Quantity.TOOL_VERSION
+                and version.coordinate is None and version.pass_ref is None):
+            _fail('Expected validated text, or an Unknown tool_version without references, as a tool version')
+        if type(version) is str and not version:
+            _fail('Expected a nonempty tool version')
         for selection in _tuple(self.passes, 'pass selections'):
             if not isinstance(selection, PassSelection):
                 _fail('Expected PassSelection items as provenance passes')
@@ -797,6 +854,18 @@ class StreamTimingObservations:
             _fail('Attributed records do not equal the sum of the streams\' packet counts')
         if not self.packet_execution.started and self.packet_coverage.records_encountered:
             _fail('A packet pass that did not start encountered no records')
+        if self.packet_execution.structurally_complete_end and self.packet_coverage.incomplete_record_discarded:
+            _fail('A structurally complete end leaves no incomplete record to discard')
+        if not self.metadata_execution.completed:
+            _fail('Observations exist only after a completed metadata pass')
+        # The availability rule: FAILED only when the packet pass did not complete, INSUFFICIENT_RECORDS only
+        # when it did.
+        excluded = UnknownReason.FAILED if self.packet_execution.completed else UnknownReason.INSUFFICIENT_RECORDS
+        for stream in self.streams:
+            for value in stream.packets:
+                if isinstance(value, Unknown) and value.reason is excluded:
+                    _fail(f'{value.quantity.label} is {excluded.value} although the packet pass '
+                          f'{"completed" if self.packet_execution.completed else "did not complete"}')
 
     def stream(self, index):
         for stream in self.streams:
