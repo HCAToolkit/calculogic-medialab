@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,6 +37,33 @@ class CliErrorContractTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertTrue(err.startswith('Media Lab: Expected a media file'), err)
             self.assertFalse(out.exists())
+
+    def test_symlink_loop_source_fails_cleanly(self):
+        # Issue #22: before Python 3.13 the loop surfaced as an uncaught RuntimeError traceback.
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / 'a', Path(d) / 'b'
+            try:
+                os.symlink(b, a)
+                os.symlink(a, b)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f'cannot create symbolic links here: {exc}')
+            ndjson = Path(d) / 'input.whisper.ndjson'
+            ndjson.write_text(json.dumps({'start': 0, 'end': 1000, 'text': 'synthetic'}) + '\n')
+            commands = {
+                'inspect': (('inspect', str(a)), None),
+                'plan': (('plan', str(a), '--keep', '0:1000', '--output', str(Path(d) / 'x.plan.json')), Path(d) / 'x.plan.json'),
+                'import-transcript': (('import-transcript', str(ndjson), str(a), '--sample-start-ms', '0',
+                                       '--output', str(Path(d) / 'x.transcript.json')), Path(d) / 'x.transcript.json'),
+            }
+            for name, (argv, out) in commands.items():
+                with self.subTest(command=name):
+                    code, stdout, err = run_cli(*argv)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(stdout, '')
+                    self.assertTrue(err.startswith('Media Lab: '), err)
+                    self.assertNotIn('Traceback', err)
+                    if out is not None:
+                        self.assertFalse(out.exists())
 
     def test_render_with_undefined_frame_rate_fails_cleanly(self):
         with tempfile.TemporaryDirectory() as d:
