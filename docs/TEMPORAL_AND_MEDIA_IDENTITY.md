@@ -102,6 +102,7 @@ Each `TimeRange` and each time point carries its domain key. Comparing or adding
   - (c) a separate origin per stream.
 - Edit plan v1 avoids the question because eligibility requires every used stream to report a zero start (1.3 records what that does not establish).
 - Whatever is chosen, raw timestamps and time bases are preserved, and any normalization is an explicit origin mapping, never rewritten values. The choice itself stays open (U2) until S6 provides evidence about demuxed timestamps, edit lists, non-zero and negative starts and per-stream offsets.
+  - S6 evidence (issue #27) is recorded in [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md). It informs U2 and does not resolve it.
 - A time base need not divide a frame evenly:
   - At 30 fps with time base `1/15360`, one frame is exactly 512 ticks.
   - At 30000/1001 fps, an ideal frame is 64064/125 ticks in that time base, which is not an integer. A muxer may then choose another time base, or quantize each timestamp to whole ticks. Neither can be assumed; the observed timestamps decide.
@@ -393,7 +394,7 @@ The owner approved the reviewer's recommendations from the PR #12 review, as doc
 | ID | Decision | Reviewer recommendation |
 |---|---|---|
 | U1 | How exact rationals are serialized | Defer the wire format until the first new schema needs it |
-| U2 | Source time origin convention | Keep open; preserve raw timestamps and explicit origin mappings; let S6 supply evidence |
+| U2 | Source time origin convention | Keep open; preserve raw timestamps and explicit origin mappings; let S6 supply evidence (S6 evidence, not a resolution: [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md), issue #27) |
 | U3 | Default range-to-frame policy | Exact-or-fail by default; explicit, consumer-owned quantization when needed |
 | U4 | Asset and revision identifier scheme | Defer implementation; establish the semantics now (5.1) |
 | U5 | When stronger revision evidence is required | Evidence appropriate to each operation; measure hashing cost later |
