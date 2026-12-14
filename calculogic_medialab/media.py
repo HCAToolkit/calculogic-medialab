@@ -1,4 +1,5 @@
 """Inspect a local source without modifying it; owns source-file and probe-value validation."""
+import errno
 import json
 import os
 import re
@@ -11,7 +12,12 @@ from .identity import FileLocator, SizeMtimeEvidence
 
 def resolve_source_file(source):
     """Resolve a media source path; the source must be an existing regular file."""
-    path = Path(source).resolve(strict=True)
+    try:
+        path = Path(source).resolve(strict=True)
+    except RuntimeError as exc:
+        # Before Python 3.13 a symbolic-link loop is reported as RuntimeError; report it as the
+        # OSError (ELOOP) that 3.13+ raises, so callers see one failure type (issue #22).
+        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(source)) from exc
     if not path.is_file():
         raise ValueError(f'Expected a media file, not a directory or special file: {path}')
     return path
