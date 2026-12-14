@@ -5,6 +5,7 @@ docs/TEMPORAL_AND_MEDIA_IDENTITY.md sections 3.7, 4.4, 4.7, 5.3 and 6. Synthetic
 only; no file is read or written, so locators are synthetic absolute paths.
 """
 import copy
+import json
 import os
 import unittest
 from fractions import Fraction
@@ -14,7 +15,7 @@ from calculogic_medialab.mapping import PointMapping, RangeFragment, RangeProjec
 from calculogic_medialab.projection import (NOT_CHECKED, BindingStatus, LocatorRelation, ObservationProjection,
                                             ProjectionBasis, Retention, TranscriptFragment, TranscriptProjection,
                                             assess_transcript_binding, project_transcript)
-from calculogic_medialab.temporal import DomainKind, MediaTime, OperationScope, SourceRange, TimeRange
+from calculogic_medialab.temporal import DomainKey, DomainKind, MediaTime, OperationScope, SourceRange, TimeRange
 from calculogic_medialab.transcription import (TranscriptObservation, TranscriptProvenance, transcript_observations,
                                                transcript_provenance)
 
@@ -154,8 +155,14 @@ class TranscriptReaderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'segment 0'):
             transcript_observations(transcript(segments=(dict(segment(31000, 35000, 'x'), tags={'a'}),)))
 
+    def test_sample_range_is_the_recorded_sample_range(self):
+        self.assertEqual(transcript_observations(transcript())[1].sample_range, SourceRange(14000, 21000))
+
     def test_observation_and_provenance_invariants(self):
         good = transcript_observations(transcript())[0]
+
+        def snapshot(**changes):
+            return json.dumps(dict(SEGMENTS[0], **changes))
         self.assertEqual(TranscriptObservation(good.index, good.source_range, good.text, good.snapshot), good)
         observation_cases = {
             'bool index': lambda: TranscriptObservation(True, good.source_range, good.text, good.snapshot),
@@ -167,6 +174,20 @@ class TranscriptReaderTests(unittest.TestCase):
             'snapshot not JSON': lambda: TranscriptObservation(0, good.source_range, good.text, '{not json'),
             'snapshot not an object': lambda: TranscriptObservation(0, good.source_range, good.text, '[]'),
             'snapshot not a string': lambda: TranscriptObservation(0, good.source_range, good.text, dict(SEGMENTS[0])),
+            # Re-review of PR #25: direct construction must follow the reader's recorded-segment validation.
+            'float source endpoints': lambda: TranscriptObservation(0, good.source_range, good.text, snapshot(
+                source_start_ms=31000.0, source_end_ms=35000.0)),
+            'bool source endpoint': lambda: TranscriptObservation(0, SourceRange(0, 4000), 'x', json.dumps(
+                {'sample_start_ms': 0, 'sample_end_ms': 4000, 'source_start_ms': False, 'source_end_ms': 4000, 'text': 'x'})),
+            'negative sample start': lambda: TranscriptObservation(0, good.source_range, good.text, snapshot(
+                sample_start_ms=-1000, sample_end_ms=3000)),
+            'float sample endpoint': lambda: TranscriptObservation(0, good.source_range, good.text, snapshot(sample_start_ms=1000.0)),
+            'string sample endpoint': lambda: TranscriptObservation(0, good.source_range, good.text, snapshot(sample_start_ms='1000')),
+            'empty sample range': lambda: TranscriptObservation(0, good.source_range, good.text, snapshot(sample_end_ms=1000)),
+            'missing sample times': lambda: TranscriptObservation(0, good.source_range, good.text, json.dumps(
+                {'source_start_ms': 31000, 'source_end_ms': 35000, 'text': 'fully retained'})),
+            'missing text': lambda: TranscriptObservation(0, good.source_range, good.text, json.dumps(
+                {k: v for k, v in SEGMENTS[0].items() if k != 'text'})),
         }
         provenance_cases = {
             'empty provider': lambda: TranscriptProvenance('', 'segment', 0),
@@ -435,6 +456,8 @@ class TranscriptProjectionTests(unittest.TestCase):
         retained = corroborated.observations[0]
         mapping = corroborated.mapping
         foreign = edit_mapping(readme_plan())
+        scope = OperationScope('other kinds')
+        sample, output = DomainKey(DomainKind.SAMPLE, scope), DomainKey(DomainKind.OUTPUT, scope)
         fields = lambda p: (p.assessment, p.basis, p.provenance, p.mapping, p.observations)
         self.assertEqual(TranscriptProjection(*fields(corroborated)), corroborated)
         self.assertEqual(TranscriptProjection(*fields(unverified)), unverified)
@@ -459,14 +482,14 @@ class TranscriptProjectionTests(unittest.TestCase):
             'offset disagrees with samples': replace(corroborated, provenance=TranscriptProvenance('ffmpeg_whisper', 'segment', OFFSET + 1)),
             'assessment not an assessment': replace(corroborated, assessment='corroborated'),
             'basis not a basis': replace(corroborated, basis='corroborated'),
-            'observation without sample times': replace(corroborated, observations=(ObservationProjection(
-                TranscriptObservation(0, retained.observation.source_range, retained.observation.text,
-                                      '{"source_start_ms": 31000, "source_end_ms": 35000, "text": "fully retained"}'),
-                retained.projection),) + corroborated.observations[1:]),
             'observation projection, other query': lambda: ObservationProjection(retained.observation, crossing.projection),
             'observation projection, not a projection': lambda: ObservationProjection(retained.observation, None),
             'fragment outside observation': lambda: TranscriptFragment(retained.observation, crossing.projection.fragments[1]),
             'fragment not a fragment': lambda: TranscriptFragment(retained.observation, 'k1'),
+            'fragment not source to edited': lambda: TranscriptFragment(retained.observation, RangeFragment(
+                'k1', TimeRange(sample, 31, 35), TimeRange(output, 1, 5))),
+            'projection not source to edited': lambda: ObservationProjection(retained.observation, RangeProjection(
+                TimeRange(sample, 31, 35), output, (), (TimeRange(sample, 31, 35),))),
         }
         for name, build in cases.items():
             with self.subTest(name), self.assertRaises(ValueError):
