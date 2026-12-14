@@ -116,7 +116,7 @@ A dependency-light local CLI inspects media, creates explicit source-relative ed
     - v2 evidence describes the source as observed at import, not when the sample was extracted. A change between extraction and import is not detected.
     - A `match` is weak-evidence agreement, not proof of identical content (`identity.py`).
     - A moved source gives `unavailable` at the recorded locator. Finding the file elsewhere and rebinding to it needs explicit confirmation and is not implemented.
-  - Segment observations for consumers (issue #24, S5d). These readers validate only what they return, for v1 and v2 documents alike. Neither modifies the document. Each raises `ValueError` naming the segment index and field.
+  - Segment observations for consumers (issue #24, S5d). These readers validate only what they return, for v1 and v2 documents alike. Neither modifies the document. Each raises `ValueError`, naming the segment index for a segment and the field when one is missing.
     - `transcript_provenance(document)` returns `TranscriptProvenance(provider, timing_granularity, sample_offset_ms)`:
       - `provider` is a nonempty string;
       - `timing_granularity` must be `segment`, because consumers rely on segment granularity: there is no word timing;
@@ -141,7 +141,7 @@ A dependency-light local CLI inspects media, creates explicit source-relative ed
       `current_check` is reported but never changes the status. The projection relates two recorded artifacts and needs neither the file nor its current state. An unavailable file is not a deleted one (§5.3), and a source changed since both were recorded is the renderer's signature concern.
     - P3, authorization. `project_transcript(plan, document, assessment, assert_same_source=False)`:
       - projects a `corroborated` binding with basis `corroborated`;
-      - for any other status, requires `assert_same_source=True`, the caller's explicit statement that the transcript's source times are times in the plan's source, and records basis `asserted`;
+      - for any other status, requires `assert_same_source=True`, the caller's explicit statement that the transcript's source times are times in the plan's source, and records basis `asserted`. The flag must be a `bool`; any other value raises `ValueError`;
       - otherwise raises `ValueError` naming the status, and the relationship stays not established;
       - also raises when the assessment was made for another plan or transcript.
     - No status or basis establishes asset identity, revision identity or extraction provenance. A `corroborated` binding is weak-evidence agreement only, and an `asserted` one is only the caller's statement. Nothing is rebound, stored, or written back to the plan or transcript.
