@@ -30,6 +30,8 @@ Import the prior recognition result (the sample began 30 seconds into the source
 python -m calculogic_medialab import-transcript "$work\test-cpu.whisper.ndjson" "$video" --sample-start-ms 30000 --output "$work\bootstrap.transcript.json"
 ```
 
+Transcripts imported from issue #20 onward use transcript version 2. Its `source` is an object, not a path string: the path is `source.locator`, next to the weak size and modification-time evidence observed at import (`source.evidence`). Update any script that reads `source` as a string. Version 1 transcripts remain readable, but they recorded no evidence, so their source cannot be checked (see [transcription.py](docs/ARCHITECTURE.md)).
+
 The initial renderer reads the full source with a bounded graph. It is intentionally not optimized for hours-long jobs. Test a short input first; long-session splicing, segmentation, rendering jobs, provider benchmarking, word alignment, vertical composition, and MCP follow in separate reviewed slices. Validator installation and Python naming adoption are unresolved. No license selected yet.
 
 ## Bootstrap verification
