@@ -1,6 +1,6 @@
 # Media timeline evidence (S6, issue #27)
 
-**Status: investigation record, complete for review.**
+**Status: investigation record, complete for review (probe revision 4).**
 - **Scope.** This records observations for [issue #27](https://github.com/HCAToolkit/calculogic-medialab/issues/27). It decides nothing: no origin convention, duration fallback, stream role rule or eligibility change.
 - **Contracts.** The approved contracts are in [TEMPORAL_AND_MEDIA_IDENTITY.md](TEMPORAL_AND_MEDIA_IDENTITY.md). Section 3.3 there keeps U2 open, and this document supplies evidence for it.
 - **Synthetic evidence (F1–F6):** complete. All six fixtures passed their verification checks.
@@ -8,6 +8,7 @@
 - **Decision-input summary (section 10):** based on F1–F6 and R1. Its recommendations are inputs, not decisions.
 - **Probe revision 2.** The preliminary review of the first probe (commit `7b3657f`) found six method defects; section 7.1 lists them and their corrections. F1–F6 were regenerated, reverified and probed again with the corrected probe. Every measured value in sections 3–6 was unchanged. Sections 5.3 and 5.4 now state the native mapping as conditional and label the comparison columns by coordinate system.
 - **Probe revision 3.** The review of revision 2 (commit `5919740`) found two more method defects: the window budget was per stream instead of per recording, and native comparisons did not account for failed or incomplete passes. Section 7.2 lists them and their corrections. F1–F6 were probed again; every measured value was unchanged. R1 was collected with revision 2 and stays valid (section 7.2).
+- **Revision 4 and review corrections.** The review of the PR at `553743d` found that the alignment summary lost the sign of the audio–video offset, that F2 and F5 were missing from the candidate table, that the follow-ups had no bounded scope, that R1's collection was credited to the wrong command, and that window excerpts did not say when the capture had lost records. Section 7.3 lists the corrections. F1–F6 were probed again with revision 4: no measured value and no shown record changed.
 
 Sections 2–6 were measured on FFmpeg's own muxers. They describe FFmpeg 6.1.1 behavior on synthetic input, not OBS behavior. OBS evidence is in section 9 (R1), measured on the owner's computer with a different ffprobe version (9.1).
 
@@ -48,7 +49,8 @@ The reporting caps of issue #27 are enforced per recording, by count and by time
 - **Five windows per recording**, shared by every stream and both record kinds (packets and decoded frames): the start, the end and at most three anomaly windows.
 - **Each window is a time range of at most 2 s.** The start window begins at the lowest placed pts of any stream and kind; the end window ends at the latest. An anomaly window spans 1 s on each side of the anomaly's presentation time.
 - **Anomaly windows are granted first come, first served** during the decoding pass, to Q2 deviation run starts, non-increasing timestamps and audio continuity breaks of any stream. A centre within 2 s of a granted one is declined, so anomaly windows do not overlap. Declined anomalies are counted, not shown; their examples still appear under their own measurement.
-- **Within a window, each stream and record kind shows at most 10 records** (start: the first 10 in the range; end: the last 10) **or 11 in an anomaly window** (up to 6 at or before the anomaly time and 5 after), in presentation order, with the number of records in the range. While capturing, the probe keeps at most 512 records per stream and window and reports when that limit is reached.
+- **Within a window, each stream and record kind shows at most 10 records** (start: the first 10 in the range; end: the last 10) **or 11 in an anomaly window** (up to 6 at or before the anomaly time and 5 after), in presentation order. While capturing, the probe keeps at most 512 records per stream and window, and keeps a rolling list of recent records, from which it evicts records more than 4 s older than the stream's latest record or beyond 1024 records. Coverage may therefore be incomplete; each excerpt says so.
+- **Each excerpt states its coverage.** `retained_records_in_range` counts the records the capture retained in the requested range, not necessarily every record there. `retained_pts_range_s` and `shown_pts_range_s` give the pts actually covered by the retained and by the shown records. `retention` says either that every placed record in the range was retained, or that coverage is partial and why (the capture limit was reached in the range, or records in the range were evicted before the window was captured). A window's requested range is `requested_range_s`.
 - Records without a pts, or without a usable time base, cannot be placed in time; they are counted and not shown.
 - At most three examples per anomaly kind, and at most ten distinct values plus one remainder entry per distribution.
 
@@ -193,7 +195,7 @@ Deviation histogram (absolute deviation in ticks; frames per bucket; measured, d
 - **Native edit lists (MP4Box):**
   - video: an empty edit of 21 ms (movie timescale 1/1000), then media from media time 1072 (1/16000);
   - audio: one edit from media time 0. The AAC priming samples are therefore inside the presented range, and `initial_padding` is reported as 0.
-- **Relative alignment is preserved.** Video − audio first presentation is +0.021 s in F3 (1.500 − 1.479) and +0.021 s in F6 (inferred from the measured values).
+- **Relative alignment is preserved.** The signed offset Δ (audio first decoded presentation − video first decoded presentation, section 5.4) is −0.021 s in F3 (1.479 − 1.500) and −0.021 s in F6 (0 − 0.021) (inferred from the measured values).
 - **A continuity break appears.** One audio frame boundary deviates by −8 ticks (1/48000) per track, at frame 2. Packet durations of 1016 and 1008 samples appear (measured). This is consistent with millisecond timestamps being carried into a sample-accurate time base; that is inferred.
 
 ### 5.3 Coordinate-system mapping
@@ -227,18 +229,29 @@ The columns are in different coordinate systems:
 - **Decoded presentation** is not candidate (a) either: the first decoded pts and the inferred terminal time of section 3 (measured, decoded; terminal time inferred).
 - **(b) and (c)** are applied to the decoded presentation times. (b) is computed only when every selected stream (video without attached pictures, and audio) has a known first presentation time. Otherwise it is **unknown**, and the earliest *known* time is not used in its place. (b) is marked as qualified when any selected stream has a coverage qualifier: frames without pts, a probe that reported errors, or no usable time base. No fixture had a qualifier, so every (b) value below is computed and unqualified.
 
-Each cell gives the first value, then the terminal value.
+Each cell gives the first value, then the terminal value. In the (a) column the terminal value is **unknown** in every row (see below). Elapsed spans (terminal − first) are in the measured presentation table of section 3; under (c) they are the terminal values.
 
-| Fixture | Stream | (a) native first block | Demuxer-exposed packets (not a) | Decoded presentation (not a) | (b) earliest presented sample = 0 | (c) per-stream origin |
+| Fixture | Stream | (a) native first block, end | Demuxer-exposed packets (not a) | Decoded presentation (not a) | (b) earliest presented sample = 0 | (c) per-stream origin |
 |---|---|---|---|---|---|---|
-| F1 | video | 0 | 0, 2 | 0, 2 | 21/1000, 2021/1000 | 0, 2 |
-| F1 | aac | 0 (CodecDelay 0.021333 stored separately) | −21/1000, 401/200 | −21/1000, 752/375 | 0, 6079/3000 | 0, 6079/3000 |
-| F3 | video | 3/2 | 3/2, 7/2 | 3/2, 7/2 | 21/1000, 2021/1000 (offset −1479/1000) | 0, 2 |
-| F3 | aac ×2 | 3/2 (CodecDelay stored separately) | 1479/1000, 701/200 | 1479/1000, 2629/750 | 0, 6079/3000 | 0, 6079/3000 |
-| F4 | video | 0 | 0, 2 | 0, 2 | 0, 2 | 0, 2 |
-| F4 | pcm | 1/4 | 1/4, 9/4 | 1/4, 9/4 | 1/4, 9/4 | 0, 2 |
-| F6 | video | unknown (edit list: 21 ms empty edit) | 21/1000, 32341/16000 | 21/1000, 32341/16000 | 21/1000, 32341/16000 | 0, 6401/3200 |
-| F6 | aac ×2 | unknown (edit list from media time 0) | 0, 12157/6000 | 0, 4053/2000 | 0, 4053/2000 | 0, 4053/2000 |
+| F1 | video | 0, unknown | 0, 2 | 0, 2 | 21/1000, 2021/1000 (offset 21/1000) | 0, 2 |
+| F1 | aac | 0 (CodecDelay 0.021333 stored separately), unknown | −21/1000, 401/200 | −21/1000, 752/375 | 0, 6079/3000 | 0, 6079/3000 |
+| F2 | video | 0, unknown | 0, 2 | 0, 2 | 0, 2 (offset 0) | 0, 2 |
+| F2 | pcm | 0, unknown | 0, 2 | 0, 2 | 0, 2 | 0, 2 |
+| F3 | video | 3/2, unknown | 3/2, 7/2 | 3/2, 7/2 | 21/1000, 2021/1000 (offset −1479/1000) | 0, 2 |
+| F3 | aac ×2 | 3/2 (CodecDelay stored separately), unknown | 1479/1000, 701/200 | 1479/1000, 2629/750 | 0, 6079/3000 | 0, 6079/3000 |
+| F4 | video | 0, unknown | 0, 2 | 0, 2 | 0, 2 (offset 0) | 0, 2 |
+| F4 | pcm | 1/4, unknown | 1/4, 9/4 | 1/4, 9/4 | 1/4, 9/4 | 0, 2 |
+| F5 | video (only stream) | 0, unknown | 0, 21/10 | 0, 21/10 | 0, 21/10 (offset 0) | 0, 21/10 |
+| F6 | video | unknown (edit list: 21 ms empty edit), unknown | 21/1000, 32341/16000 | 21/1000, 32341/16000 | 21/1000, 32341/16000 (offset 0) | 0, 6401/3200 |
+| F6 | aac ×2 | unknown (edit list from media time 0), unknown | 0, 12157/6000 | 0, 4053/2000 | 0, 4053/2000 | 0, 4053/2000 |
+
+**Signed inter-stream offset.** Δ = first decoded audio presentation − first decoded video presentation (measured, decoded; for R1 see section 9.5):
+
+| | F1 | F2 | F3 | F4 | F5 | F6 | R1 |
+|---|---|---|---|---|---|---|---|
+| Δ | −21/1000 | 0 | −21/1000 (both AAC streams) | +1/4 | no audio | −21/1000 (both AAC streams) | +21/1000 (all three AAC streams) |
+
+The sign differs between recordings: in F1, F3 and F6 the first presented audio (AAC priming) precedes the video by 21 ms; in R1 it follows the video by 21 ms.
 
 - **The two non-candidate columns differ for AAC at the end.** The packet-based end comes from millisecond packet durations (21 ticks each in the MKV fixtures). The decoded end comes from sample counts: 1024 samples is 0.021333 s. In F6 the packet end, 12157/6000 s (97256 samples), equals the reported `duration_ts`; the decoded end, 4053/2000 s, reflects the 97280 decoded samples.
 - **Terminal times under (a) are unknown.** No native duration was read for audio blocks. For video, the last block time plus `Default duration` would be an inference and is not used here.
@@ -249,9 +262,9 @@ What each candidate preserves and hides on this evidence (inferred):
   - It needs a native reader for each container. In MP4 it also needs the edit lists and sample tables.
   - The same essence remuxed by FFmpeg (F6) has a different native timeline.
 - **(b) earliest presented sample = 0.**
-  - It removes the container offset (under (b), F3 and F6 agree to within 0.5 ms) and preserves inter-stream offsets: +21 ms in F1, F3 and F6, and +250 ms in F4.
+  - It removes the container offset (under (b), F3 and F6 agree to within 0.5 ms) and preserves each recording's own Δ: −21 ms in F1, F3 and F6, +250 ms in F4 and +21 ms in R1. It preserves offsets; it does not make them uniform across recordings.
   - Its zero depends on what counts as presented. With AAC the earliest decoded sample is priming, not source content.
-- **(c) per-stream origin.** It hides inter-stream offsets: F4's 250 ms and the 21 ms priming offset both become 0. On its own it cannot keep audio and video aligned.
+- **(c) per-stream origin.** It hides inter-stream offsets: every Δ above becomes 0. On its own it cannot keep audio and video aligned.
 
 ## 6. Q6: current renderer eligibility as diagnostic evidence
 
@@ -317,9 +330,32 @@ Scratch checks (not committed) confirmed the corrected behavior:
 - **P1.** R1's summary has three windows in all: the start and end excerpts, which lie within one 2 s range each (0–0.213 s and 15.552–15.800 s) for every stream and kind, and one anomaly window on the video's decoded frames. Each window holds at most 11 records. That is within the recording-level budget. Revision 3 would additionally show the audio streams and packets inside the anomaly window; those records are not needed for any conclusion in section 9.
 - **P2.** R1 had no native section, so no native comparison was made or presented.
 
+### 7.3 Corrections from the review of revision 3 (probe revision 4)
+
+| # | Finding on revision 3 (`553743d`) | Correction |
+|---|---|---|
+| D1 | The alignment summary reported +21 ms for F1, F3, F6 and R1 alike and claimed consistent offsets; the sign differs. | Section 5.4 defines the signed offset Δ (audio first − video first, decoded) and tabulates it: −21 ms in F1, F3 and F6, +21 ms in R1, +250 ms in F4, 0 in F2. Sections 5.2, 9.5 and 10 use it. Candidate (b) preserves each recording's own Δ; it does not make Δ uniform, and these results are not evidence that decoded timestamps behave the same across muxers or tool versions. Section 9.3 now separates the packet-based and decoded comparisons of the AAC tag. |
+| D2 | Section 5.4 omitted F2 and F5; the follow-ups had no bounded scope or acceptance checks; the eligibility summary implied every MKV fails the start or duration check first. | F2 and F5 rows added, native terminal endpoints marked unknown, elapsed spans cross-referenced to section 3. Section 10 gives each follow-up candidate a scope boundary and acceptance checks, without opening or authorizing it, and states each fixture's actual first rejection. |
+| D3 | Section 9.1 said R1 was collected with the section 8 block. | It was collected with a simplified hash-pinned command running the same revision-2 probe; the section 8 block and its automatic name check were not exercised on Windows. The reviewer's limited privacy check is recorded as such (section 9.1). |
+| D4 | Excerpts reported "records in the range" although the capture can silently evict records; `capture_limit_reached` could be false for partial coverage. | The capture tracks every discarded record. Each excerpt reports `retained_records_in_range`, the observed pts range of retained and shown records, and a `retention` statement that names partial coverage and its cause (section 1). |
+| D5 | Appendix C printed FAIL but exited with status 0. | It exits with status 1 when any of its eight checks fails. |
+
+F1–F6 were regenerated, reverified (8 of 8 checks passed, exit status 0) and probed again with revision 4. Every measured value and every shown window record was unchanged, and every excerpt reported full retention. Scratch checks (not committed) confirmed that a stream running 5 s ahead of another, and a stream with 1000 records per second, each produce a `partial` retention statement with the matching cause.
+
+**Effect on R1.** None of D1–D5 requires collecting R1 again. R1 was probed with revision 2, whose start and end excerpts are the first and last ten records of each stream and kind, taken from complete head and tail lists, so they cannot have lost records to eviction. Observed pts coverage of R1's excerpts (time base 1/1000; ranges hold the shown records):
+
+| Kind | Stream | Start excerpt pts | End excerpt pts |
+|---|---|---|---|
+| packets | video | 0–200 | 15583–15800 |
+| packets | each AAC (3) | 0–192 | 15552–15744 |
+| decoded | video | 0–150 | 15600–15800 |
+| decoded | each AAC (3) | 21–213 | 15552–15744 |
+
+The video anomaly window holds six decoded frames, pts 15667–15800, including the late final frame. These lie within the computed ranges 0–0.213 s and 15.552–15.800 s.
+
 ## 8. R1 procedure (owner, local machine)
 
-R1 was collected with this procedure and probe revision 2 (section 9). The block below now gives revision 3, for R2, R3 or a repeat.
+R1 was collected with probe revision 2, but not with this block: the owner ran a shorter hash-pinned command (section 9.1). The block below gives the current revision, for R2, R3 or a repeat. It has been run on Linux with PowerShell 7.4, not on Windows.
 
 This runs entirely on the owner's computer. The recording is only read, nothing is written next to it, and the probe prints only allowlisted values.
 
@@ -344,7 +380,7 @@ This runs entirely on the owner's computer. The recording is only read, nothing 
 & {
   $ErrorActionPreference = 'Stop'
   $Refs = @('origin/main', 'origin/claude/elegant-gates-f2gkzk')
-  $ProbeSha256 = '83ad5ee8579e6c62339f82e280c6333b0a3cc3f2a0148a38e3dac60df8214d6e'
+  $ProbeSha256 = 'ce01153ce3e327a8a1652e30458f53e62368746f6e5c462607cd75fe2107402a'
   if (-not (Test-Path 'calculogic_medialab') -or -not (Test-Path '.gitignore')) { throw 'Run this from the root of the Media Lab checkout.' }
   foreach ($Tool in 'git', 'python', 'ffprobe') { if (-not (Get-Command $Tool -ErrorAction SilentlyContinue)) { throw "$Tool was not found on the PATH." } }
   git fetch --quiet origin
@@ -417,10 +453,10 @@ On macOS or Linux, the same steps apply by hand: save Appendix A as `work/s6prob
 
 ### 9.1 Provenance and scope
 
-- **Collection.** The owner recorded with OBS on Windows and ran the section 8 block with probe revision 2 (SHA-256 `a53b9ed89a6689adfb8068fda15b12bc8e208483d4f0c2d91d84cf42ca4c4a18`, from commit `5919740`). The probe reported Windows 11, Python 3.13.13 and ffprobe 9.1. No native reader was available, so the native section reads `"available": false`.
+- **Collection.** The owner recorded with OBS on Windows. To run the probe, the owner used a simplified hash-pinned PowerShell command supplied by the reviewer, not the section 8 block. That command ran probe revision 2 with the same SHA-256 (`a53b9ed89a6689adfb8068fda15b12bc8e208483d4f0c2d91d84cf42ca4c4a18`, Appendix A at commit `5919740`) and produced the summary used here. The section 8 block, including its automatic check for file, folder and user names, was therefore **not** exercised on Windows. The probe reported Windows 11, Python 3.13.13 and ffprobe 9.1. No native reader was available, so the native section reads `"available": false`.
 - **Completeness evidence.** Both ffprobe passes exited with status 0 and wrote no standard-error lines: no error was reported. That is not proof that decoding was complete.
-- **Privacy.** The summary holds only allowlisted values. The block's own check, and a separate check by the reviewer, found no file, folder or user names in it. The summary file is not committed; its values are recorded below.
-- **Duration exception.** R1 is 15.817 s long. The procedure asked for 30–60 s. The owner decided:
+- **Privacy.** The probe reports only allowlisted values. The reviewer parsed the 30 013-byte summary and searched it, ignoring case, for the owner's user name, the recording date, the Windows user-path prefix and the video folder's name, and found none. That is a limited check, not proof that every value is on the allowlist. The summary file is not committed; its values are recorded below.
+- **Duration exception.** R1 is 15.817 s long. The procedure asked for 30–60 s. The owner's decision, as relayed to Claude Code and recorded here by Claude Code (the owner's own record of it is separate from this document):
 
   > I accept the existing 15.817-second OBS recording as satisfying R1 for issue #27. This is a specific exception to the original 30–60-second duration criterion, not a general change to the investigation requirements. Preserve the observed limitations and do not treat this recording as evidence of long-session behavior. R2 and R3 remain optional. All other approved scope boundaries and deferred decisions remain unchanged.
 
@@ -478,7 +514,7 @@ Observations and their tiers:
 - **Contrast with F1** (inferred from both records; cause not attributed, see 9.1). In F1 the same AAC delay was exposed as a −0.021 s packet and stream start, with no skip-samples side data. In R1 it is exposed as a packet start of 0 plus skip-samples, and a positive reported `start_time`. The demuxer-exposed start of the same kind of content therefore depends on the muxer, the probe version or both.
 - **`DURATION` tags** (inferred from the tables above):
   - Video: 15.817 equals the terminal presentation time. Video starts at 0, so it also equals the span. This matches the F1–F5 video result but cannot separate end time from length.
-  - Audio: 15.786 is 0.021 s more than the largest packet pts + duration (15.765) and 31/1500 s (≈ 0.020667) more than the decoded terminal time. In F1 and F3 the differences were 0.016 and 0.015667. The AAC tag relationship stays **not established**.
+  - Audio: 15.786 is 0.021 s more than the largest packet pts + duration (15.765) and 31/1500 s (≈ 0.020667) more than the decoded terminal time. In F1 and F3 the tag exceeded the packet-based end by 0.016 s and the decoded terminal time by 47/3000 s (≈ 0.015667). Both comparisons differ between F1/F3 and R1. The AAC tag relationship stays **not established**.
   - The format `duration` 15.817 equals the largest stream tag, as in F1–F5.
 - **Audio streams.** The three audio streams are indistinguishable in every timing value. Their titles are present but not reported, so their roles are unknown.
 
@@ -500,7 +536,8 @@ Observations and their tiers:
 | video | unknown (no native reader) | 0, 15817/1000 | 0, 15817/1000 | 0, 15817/1000 | 0, 15817/1000 |
 | aac ×3 | unknown (no native reader) | 0, 3153/200 (qualified: packet 0 has no duration) | 21/1000, 5912/375 | 21/1000, 5912/375 | 0, 47233/3000 |
 
-- **(b)** was computed without qualifiers. Its zero is the first video frame (offset 0), and it keeps the 21 ms by which the first presented audio sample follows the first video frame.
+- **Signed offset.** Δ = +21/1000 for each audio stream: the first presented audio follows the first video frame by 21 ms. In F1, F3 and F6 Δ was −21/1000 (section 5.4). The magnitude matches the 1024-sample AAC delay at a 1 ms time base in all four; the sign does not. Why it differs is not established (section 9.1, tool difference).
+- **(b)** was computed without qualifiers. Its zero is the first video frame (offset 0), and it keeps R1's Δ of +21 ms.
 - **(c)** removes that 21 ms.
 - **(a)** is unknown: R1 has no native timing. Whether OBS stores a codec delay in the track header, as FFmpeg's muxer did in F1, is not known for R1.
 - **The 21 ms depends on the coordinate system.** It exists between decoded presentation times; between packet times the streams start together.
@@ -519,16 +556,22 @@ Recommendations are labeled as such. None is a decision, and every deferred deci
 
 | Deferred decision | Evidence | Recommendation (input only) |
 |---|---|---|
-| U2: source time origin | (a) keeps stored offsets and codec delay separately, but needs a native reader per container, differs after a remux (F6) and is unknown for R1. (b) keeps inter-stream offsets: +21 ms in F1, F3, F6 and R1, +250 ms in F4. Its zero lands on AAC priming in F1 but on the first video frame in R1. (c) loses inter-stream alignment in every case. The demuxer-exposed start of AAC differs between F1 (−21 ms, no side data) and R1 (0, with skip-samples). | Keep U2 open; it is a separate decision. On this evidence (c) is unsuitable as the only convention, and any convention defined on demuxer-exposed starts would depend on how the delay is exposed. Decoded presentation times, with the codec delay and its exposure recorded alongside, gave consistent inter-stream offsets in every case. |
+| U2: source time origin | (a) keeps stored offsets and codec delay separately, but needs a native reader per container, differs after a remux (F6) and is unknown for R1. (b) keeps each recording's signed offset Δ (section 5.4): −21 ms in F1, F3 and F6, +21 ms in R1, +250 ms in F4. Its zero lands on AAC priming in F1 but on the first video frame in R1. (c) loses inter-stream alignment in every case. The demuxer-exposed start of AAC differs between F1 (−21 ms, no side data) and R1 (0, with skip-samples). | Keep U2 open; it is a separate decision. On this evidence (c) is unsuitable as the only convention, and any convention defined on demuxer-exposed starts would depend on how the delay is exposed. Decoded presentation times, with the codec delay and its exposure recorded alongside, gave a measured Δ for every recording; Δ differs in sign between F1/F3/F6 and R1, and nothing here shows that decoded timestamps behave the same across muxers or ffprobe versions. |
 | Duration source when stream `duration` is absent | Stream `duration` is absent from every MKV stream, OBS included. Video and PCM `DURATION` tags equal the terminal presentation time (F3, F4 separate this from length). AAC tags match neither terminal time nor span, in F1, F3 and R1, by different amounts. | No future fallback should treat a `DURATION` tag as a length, and AAC tags should not be used at all until explained. Measured terminal presentation, with its method recorded, was available for every stream examined. |
 | Frame timestamp tables versus a grid | Constant-rate fixtures are grid-compatible at 1 ms. A remux into a finer time base reports deviation without any cadence change (M3). R1: 945 of 946 frames are grid-compatible; the final frame is 50 ms late. | A nominal-rate grid alone does not represent R1 exactly. Exact frame mapping needs measured timestamps, at least where they depart from the grid. Whether a grid with recorded exceptions suffices needs evidence from longer recordings (R2). |
 | U8: stream roles | Track order survived the FFmpeg remux (F3 → F6, verified by tone). R1 has three audio streams with titles present and identical timing. | Roles cannot be derived from timing. Any role rule needs track titles, OBS track configuration or owner input, which is a separate decision. |
-| Renderer eligibility | Every MKV fixture is rejected, by the start or the duration check. The MP4 remux is rejected by the start check. R1 is rejected by the rate check first, and would also fail the start and duration checks. | No change in S6. A real OBS recording fails three independent checks, so eligibility work only pays off after the origin, duration and rate questions above. It is a separate slice after U2. |
+| Renderer eligibility | Actual first rejections: F1, F3 and F4 by the start check, F2 by the duration check, F5 by the missing-audio check (its duration check, evaluated independently, also fails), F6 (MP4) by the start check (section 6). R1 is rejected by the rate check first, and would also fail the start and duration checks. | No change in S6. A real OBS recording fails three independent checks, so eligibility work only pays off after the origin, duration and rate questions above. It is a separate slice after U2. |
 
-**Follow-up candidates.** None is part of S6. Each needs its own issue and owner approval. Ranked by return on the remaining decisions:
-1. **Measured stream timing as provider observations.** Per stream: packet and decoded first and terminal times with their methods, codec delay and how it is exposed (negative pts, skip-samples, header), time base, grid outcome with exceptions, and the probe's tool versions as provenance. Every decision above depends on these values, and this investigation shows they can be collected read only.
+**Follow-up candidates.** None is part of S6, none is opened or authorized here, and each needs its own issue and owner approval. Ranked by return on the remaining decisions; scopes and checks are proposals for those issues:
+1. **Measured stream timing as provider observations.**
+   - *Scope:* per stream, packet and decoded first and terminal times with their methods, codec delay and how it is exposed (negative pts, skip-samples, header), time base, grid outcome with exceptions, and tool versions as provenance. Observations only: no origin convention, no duration fallback, no eligibility change, no edit decisions.
+   - *Acceptance:* on fixtures regenerated by Appendix B, the recorded values equal the values in sections 3–5 for F1–F6, exactly as rationals; F6's grid deviation and F5's absent audio are reported, not hidden; footage is opened read only, and no path, file name or user name appears in the output.
 2. **An origin mapping decision (U2),** using 1.
+   - *Scope:* a documented convention mapping each stream's observations to a source time origin, with its evidence tier. Documentation and contract only; no renderer change.
+   - *Acceptance:* for each of F1–F6 and R1 the convention yields the start values and Δ of section 5.4 (or states which it changes and why), and says what it does when a native value is unknown.
 3. **Eligibility for real recordings** (rate, nonzero start, missing duration), only after 1 and 2.
+   - *Scope:* the renderer's input checks only, defined against 1 and the convention from 2.
+   - *Acceptance:* each fixture and R1 is accepted or rejected with a stated reason that matches a test; F5 stays rejected for missing audio unless the owner decides otherwise.
 
 ## 11. Open questions and unknowns
 
@@ -539,11 +582,11 @@ Recommendations are labeled as such. None is a decision, and every deferred deci
 - The AAC `DURATION` tag relationship (sections 3 and 9.3).
 - Native first-sample times in MP4 (F6): sample tables were not read.
 - Whether OBS's own remux (R3, optional) behaves like FFmpeg's `-c copy` remux (F6).
-- Python 3.10 and macOS: not tested. The probe was tested on Python 3.11, 3.12 and 3.13 on Linux, and revision 2 ran on Windows 11 with Python 3.13.13 through the section 8 block. Revision 3's block was tested here with PowerShell 7.4 on Linux only.
+- Python 3.10 and macOS: not tested. The probe was tested on Python 3.11, 3.12 and 3.13 on Linux, and revision 2 ran on Windows 11 with Python 3.13.13 through a simplified hash-pinned command (section 9.1). The section 8 block, including its automatic name check, has been tested only with PowerShell 7.4 on Linux.
 
 ## Appendix A: the probe (`s6probe.py`)
 
-The probe is documented here as a command, not added to the repository as a module. Section 8 saves it under the ignored `work/` folder and checks its SHA-256, which is `83ad5ee8579e6c62339f82e280c6333b0a3cc3f2a0148a38e3dac60df8214d6e` for the text between the fences below (UTF-8, LF line endings, ending with one newline).
+The probe is documented here as a command, not added to the repository as a module. Section 8 saves it under the ignored `work/` folder and checks its SHA-256, which is `ce01153ce3e327a8a1652e30458f53e62368746f6e5c462607cd75fe2107402a` for the text between the fences below (UTF-8, LF line endings, ending with one newline).
 
 ```python
 """S6 timeline evidence probe (issue #27). Read only: runs ffprobe (and, with --native, mkvinfo or MP4Box)
@@ -731,19 +774,24 @@ class Capture:
     - head: records within SPAN of the stream's first placed record (the start window lies inside this);
     - recent: records within 2 * SPAN of the stream's latest pts (the end window, and the part of an anomaly
       window that precedes the moment it is granted, lie inside this);
-    - one list per granted anomaly window, filled from recent when granted and then as records arrive.
-    Each list holds at most HOLD records. Records without a pts or a usable time base are counted only."""
+    - one list per granted anomaly window, seeded from recent when granted and then filled as records arrive.
+    Each list holds at most HOLD records (recent: 2 * HOLD). Every record the capture discards is tracked by
+    time, so a window can say whether all placed records in its range were retained. Records without a pts
+    or a usable time base cannot be placed; they are counted only."""
     def __init__(self, tbs, budget):
         self.tbs, self.budget = tbs, budget
         self.head = {i: [] for i in tbs}; self.recent = {i: collections.deque() for i in tbs}
         self.first, self.lowest, self.latest = {}, {}, {}
-        self.anomaly, self.capped = [], collections.Counter()
+        self.anomaly, self.seed_evicted = [], []
+        self.discarded = {}     # list key -> [earliest, latest] time of records a full list could not keep
+        self.evicted = {}       # stream -> latest time of a record evicted from recent
         self.records, self.unplaced = collections.Counter(), collections.Counter()
 
     def sync(self):
         while len(self.anomaly) < len(self.budget.granted):
             t = self.budget.granted[len(self.anomaly)]['t']
             self.anomaly.append({i: [(u, r) for u, r in self.recent[i] if abs(u - t) <= SPAN / 2] for i in self.tbs})
+            self.seed_evicted.append(dict(self.evicted))  # evictions before seeding can leave gaps in the seed
 
     def add(self, i, pts, record):
         self.sync()
@@ -761,7 +809,8 @@ class Capture:
         recent = self.recent[i]
         recent.append((t, record))
         while recent and (recent[0][0] < self.latest[i] - 2 * SPAN or len(recent) > 2 * HOLD):
-            recent.popleft()
+            gone = recent.popleft()[0]
+            self.evicted[i] = max(self.evicted.get(i, gone), gone)
         for k, a in enumerate(self.budget.granted[:len(self.anomaly)]):
             if abs(t - a['t']) <= SPAN / 2:
                 self.keep(self.anomaly[k][i], (t, record), (k, i))
@@ -770,44 +819,68 @@ class Capture:
         if len(target) < HOLD:
             target.append(item)
         else:
-            self.capped[key] += 1
+            span = self.discarded.setdefault(key, [item[0], item[0]])
+            span[0], span[1] = min(span[0], item[0]), max(span[1], item[0])
+
+    def gaps(self, lo, hi, key, evicted):
+        """Why the retained records may not be every placed record in [lo, hi]; empty if none were lost."""
+        reasons = []
+        span = self.discarded.get(key)
+        if span and span[0] <= hi and span[1] >= lo:
+            reasons.append(f'records in the range exceeded the capture limit of {HOLD}')
+        if evicted is not None and evicted >= lo:
+            reasons.append('records in the range were evicted before the window was captured')
+        return reasons
 
 
 def window_records(items, lo, hi, take):
-    """Records with lo <= t <= hi in presentation order, cut to `take` (a slice) and summarized."""
+    """The retained records with lo <= t <= hi in presentation order, cut to `take` (a slice)."""
     inside = sorted((x for x in items if lo <= x[0] <= hi), key=lambda x: x[0])
-    return {'records': [r for _, r in inside[take]], 'records_in_range': len(inside)}
+    return inside, inside[take]
+
+
+def excerpt(inside, shown, reasons):
+    return {'records': [r for _, r in shown], 'retained_records_in_range': len(inside),
+            'retained_pts_range_s': [q(inside[0][0]), q(inside[-1][0])] if inside else None,
+            'shown_pts_range_s': [q(shown[0][0]), q(shown[-1][0])] if shown else None,
+            'retention': ('partial: ' + '; '.join(reasons)) if reasons else
+                         'every placed record in the range was retained (records without pts are never placed)'}
 
 
 def recording_windows(budget, captures):
     """The recording-level windows: start, end and the granted anomaly windows, each with per-stream excerpts
     for each record kind. The recording's start and end are the lowest and the latest placed pts of any
-    stream and kind."""
+    stream and kind. Each excerpt reports how many retained records fall in the requested range, the pts
+    range those retained and those shown actually cover, and whether the capture lost any record there."""
+    for c in captures.values():
+        c.sync()
     lows = [t for c in captures.values() for t in c.lowest.values()]
     highs = [t for c in captures.values() for t in c.latest.values()]
     if not lows:
         return {'windows': [], 'reason': 'no record could be placed in time'}
     t0, te = min(lows), max(highs)
-    specs = [('start', t0, min(t0 + SPAN, te), lambda c, i: c.head[i], slice(0, EXCERPT), 'head'),
-             ('end', max(te - SPAN, t0), te, lambda c, i: c.recent[i], slice(-EXCERPT, None), None)]
+    indexes = list(next(iter(captures.values())).tbs)
     windows = []
-    for kind, lo, hi, source, take, key in specs:
-        windows.append({'window': kind, 'range_s': [q(lo), q(hi)], 'streams': {
-            i: {name: {**window_records(source(c, i), lo, hi, take), 'capture_limit_reached': bool(key and c.capped[(key, i)])}
-                for name, c in captures.items()} for i in next(iter(captures.values())).tbs}})
+    lo, hi = t0, min(t0 + SPAN, te)
+    windows.append({'window': 'start', 'requested_range_s': [q(lo), q(hi)], 'streams': {i: {
+        name: excerpt(*window_records(c.head[i], lo, hi, slice(0, EXCERPT)), c.gaps(lo, hi, ('head', i), None))
+        for name, c in captures.items()} for i in indexes}})
+    lo, hi = max(te - SPAN, t0), te
+    windows.append({'window': 'end', 'requested_range_s': [q(lo), q(hi)], 'streams': {i: {
+        name: excerpt(*window_records(c.recent[i], lo, hi, slice(-EXCERPT, None)), c.gaps(lo, hi, None, c.evicted.get(i)))
+        for name, c in captures.items()} for i in indexes}})
     for k, a in enumerate(budget.granted):
         lo, hi, streams = a['t'] - SPAN / 2, a['t'] + SPAN / 2, {}
-        for i in next(iter(captures.values())).tbs:
+        for i in indexes:
             streams[i] = {}
             for name, c in captures.items():
-                items = c.anomaly[k][i] if k < len(c.anomaly) else []
-                before = window_records([x for x in items if x[0] <= a['t']], lo, hi, slice(-(AROUND + 1), None))
-                after = window_records([x for x in items if x[0] > a['t']], lo, hi, slice(0, AROUND))
-                streams[i][name] = {'records': before['records'] + after['records'],
-                                    'records_in_range': before['records_in_range'] + after['records_in_range'],
-                                    'capture_limit_reached': bool(c.capped[(k, i)])}
+                items = c.anomaly[k][i]
+                before, shown_before = window_records([x for x in items if x[0] <= a['t']], lo, hi, slice(-(AROUND + 1), None))
+                after, shown_after = window_records([x for x in items if x[0] > a['t']], lo, hi, slice(0, AROUND))
+                streams[i][name] = excerpt(before + after, shown_before + shown_after,
+                                           c.gaps(lo, hi, (k, i), c.seed_evicted[k].get(i)))
         windows.append({'window': 'anomaly', 'anomaly': a['kind'], 'stream': a['stream'], 'position': a['position'],
-                        'at_s': q(a['t']), 'range_s': [q(lo), q(hi)], 'streams': streams})
+                        'at_s': q(a['t']), 'requested_range_s': [q(lo), q(hi)], 'streams': streams})
     return {'windows': windows, 'anomalies_without_window': budget.declined,
             'records_without_pts_or_time_base_not_shown': {name: dict(c.unplaced) for name, c in captures.items()}}
 
@@ -1339,7 +1412,7 @@ ffmpeg -v error -nostdin -n -i F3.mkv -map 0 -c copy F6.mp4
 
 ## Appendix C: fixture verification
 
-Run as `python verify.py <fixture directory>`. It checks only each fixture's specification, not the Q1–Q6 methods.
+Run as `python verify.py <fixture directory>`. It checks only each fixture's specification, not the Q1–Q6 methods. It exits with status 1 if any of its eight checks fails, and 0 otherwise.
 
 ```python
 """Fixture verification, independent of the Q1-Q6 methods. Usage: python verify.py <fixture dir>"""
@@ -1385,4 +1458,5 @@ checks = {
 }
 for name, ok in checks.items():
     print('PASS' if ok else 'FAIL', name)
+sys.exit(0 if all(checks.values()) else 1)
 ```
