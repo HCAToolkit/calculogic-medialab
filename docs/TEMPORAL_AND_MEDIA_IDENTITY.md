@@ -1,6 +1,13 @@
-# Temporal and media identity contracts (proposed)
+# Temporal and media identity contracts
 
-**Status: proposed design for issue #11 (S5). Not implemented.** Base commit: `933ca81`. Nothing in this document changes runtime behavior, the v1 edit plan or the v1 transcript. Section 1 records what the code does today. Sections 2 to 9 propose contracts for review and owner approval. A proposal here is not a commitment to any module, schema or storage mechanism.
+**Status: approved design for issue #11 (S5), implemented only in part.**
+- **Approval.** The owner approved the S5 architectural contracts and the recommendations for U1–U11 as documented at `6f8f5dd` ([PR #12, owner approval](https://github.com/HCAToolkit/calculogic-medialab/pull/12#issuecomment-7675918493)).
+  - Approving a contract does not implement it.
+  - Approving a recommendation to defer a decision does not resolve that decision. Deferred decisions remain unresolved (section 8).
+  - The approval does not finalize serialization, storage mechanisms, identifier schemes or implementation details.
+- **Implementation.** Only what a reviewed slice implemented is current behavior: U11 (issue #14), S5a (#16), S5b (#18), S5c (#20) and S5d (#24). That behavior is recorded in `ARCHITECTURE.md` under current implementation reality. Everything else here is approved design that is not implemented.
+- **Baseline.** Section 1 is the implementation inventory at base commit `933ca81` and stays that historical baseline; it is not updated as slices land. This document itself changes no runtime behavior, edit plan or transcript. A contract here is not a commitment to any module, schema or storage mechanism.
+- **Pending qualification.** The nonblocking §4.5 qualification recorded on issue #11 is still to be applied before session work: camera C overlaps A only over their actual shared interval, and multi-source reverse lookups aggregate explicitly keyed placements, each pairwise mapping keeping its own domain keys.
 
 Approved directions ([issue #1, owner decision](https://github.com/HCAToolkit/calculogic-medialab/issues/1#issuecomment-7670518627)):
 - Separate media time, frame references and temporal mappings, using exact representations and explicit conversion rules.
@@ -175,7 +182,7 @@ These are three distinct contracts. One generic mapping type does not carry all 
 | Output → published | Publication evidence supplied by the user, for example a platform trim list | Proposed |
 
 - A mapping is exact arithmetic. It does not make an observation more accurate. A recognizer segment mapped through any number of exact mappings is still the recognizer's estimate.
-- Implementation status (S5d, issue #24): translation mappings, operation-local domain keys, the source → edited adapter for edit plan v1 and read-only transcript projection are implemented as described in `ARCHITECTURE.md` (`temporal.py`, `mapping.py`, `editing.py`, `transcription.py`, `projection.py`). Its binding policy is proposed in #24 and awaits owner approval. Composition, the other producers, sessions, rate scaling and serialization are not implemented. Domain keys are operation-local, not revision-backed (U4 stays open).
+- Implementation status (S5d, issue #24): translation mappings, operation-local domain keys, the source → edited adapter for edit plan v1 and read-only transcript projection are implemented as described in `ARCHITECTURE.md` (`temporal.py`, `mapping.py`, `editing.py`, `transcription.py`, `projection.py`). The owner approved its binding policy (P1–P3) and fresh operation-local domain keys for every plan adaptation on PR #25 at `0bd0522` ([owner approval](https://github.com/HCAToolkit/calculogic-medialab/pull/25#issuecomment-7693648536)). That approval authorizes read-only historical projection only, not automatic rebinding, content identity verification, extraction provenance or render eligibility. Composition, the other producers, sessions, rate scaling and serialization are not implemented. Domain keys are operation-local, not revision-backed: they establish no persistent revision identity, and U4 stays open.
 
 ## 4. Worked synthetic examples
 
@@ -379,7 +386,9 @@ These are recommendations for later slices. No module is created now.
 
 ## 8. Unresolved decisions
 
-The reviewer's recommendations from the PR #12 review are listed for the owner's decision. They are not approved decisions.
+The owner approved the reviewer's recommendations from the PR #12 review, as documented at `6f8f5dd` ([PR #12, owner approval](https://github.com/HCAToolkit/calculogic-medialab/pull/12#issuecomment-7675918493)).
+- Approving a recommendation to defer a decision does not resolve that decision. Each deferred decision below stays open until a slice of its own resolves it with its own review and approval.
+- Recommendations that set a direction guide the slices that implement them. For example, U3's exact-or-fail default is used by S5a, and U11 was addressed by issue #14.
 
 | ID | Decision | Reviewer recommendation |
 |---|---|---|

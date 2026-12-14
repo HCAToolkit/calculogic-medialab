@@ -1,7 +1,8 @@
 """Read-only transcript projection onto an edit plan's edited timeline; see docs/ARCHITECTURE.md (projection.py).
 
 Pure: no file is read. The caller observes current evidence through media.observe_file_evidence.
-The binding policy here (P1-P3) is proposed in issue #24 and awaits owner approval.
+The binding policy here (P1-P3) was approved by the owner on PR #25 (issue #24). It authorizes read-only historical
+projection only, not automatic rebinding, content identity verification, extraction provenance or render eligibility.
 No status or basis establishes asset identity, revision identity or extraction provenance; nothing is
 rebound, stored or written back. Transcript text is never split: segment timing cannot say which words survive.
 """
