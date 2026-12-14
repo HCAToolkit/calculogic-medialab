@@ -190,17 +190,29 @@ class EvidenceCollectionTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 observe_regular_file(d / 'missing.mp4')
 
-    def test_source_that_changes_after_resolution_gives_no_evidence(self):
-        # Deterministic stand-ins for a file that vanished, or became a directory, after it was resolved.
+    def test_observe_file_evidence_stats_the_locator_without_resolving_it(self):
+        # PR #21 re-review: Path.resolve raises RuntimeError for a symbolic-link loop before Python 3.13.
+        from calculogic_medialab.identity import FileLocator
+        from calculogic_medialab.media import observe_file_evidence
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d).resolve() / 'source.mp4'; f.write_bytes(b'synthetic')
+            with mock.patch('calculogic_medialab.media.resolve_source_file', side_effect=RuntimeError('resolved')):
+                self.assertEqual(observe_file_evidence(FileLocator(str(f))), evidence_of(f))
+
+    def test_symbolic_links_are_followed_and_a_loop_gives_no_evidence(self):
         from calculogic_medialab.identity import FileLocator
         from calculogic_medialab.media import observe_file_evidence
         with tempfile.TemporaryDirectory() as d:
             d = Path(d).resolve()
             f = d / 'source.mp4'; f.write_bytes(b'synthetic')
-            for changed in (d / 'vanished.mp4', d):
-                with self.subTest(changed=changed.name), \
-                        mock.patch('calculogic_medialab.media.resolve_source_file', return_value=changed):
-                    self.assertIsNone(observe_file_evidence(FileLocator(str(f))))
+            try:
+                (d / 'link.mp4').symlink_to(f)
+                (d / 'loop_a').symlink_to(d / 'loop_b')
+                (d / 'loop_b').symlink_to(d / 'loop_a')
+            except OSError as exc:  # for example Windows without the symbolic-link privilege
+                self.skipTest(f'symbolic links unavailable: {exc}')
+            self.assertEqual(observe_file_evidence(FileLocator(str(d / 'link.mp4'))), evidence_of(f))
+            self.assertIsNone(observe_file_evidence(FileLocator(str(d / 'loop_a'))))
 
     def test_import_fails_if_the_source_changes_after_resolution(self):
         with tempfile.TemporaryDirectory() as d:

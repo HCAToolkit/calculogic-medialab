@@ -66,11 +66,12 @@ def observe_regular_file(path):
 
 
 def observe_file_evidence(locator):
-    """Weak revision evidence for the file at `locator` now, or None if the locator does not resolve to a
-    regular file (missing, vanished, a directory or a special file). Comparing evidence belongs to identity.py."""
+    """Weak revision evidence for the file at `locator` now, or None if its stat fails or does not show a
+    regular file (missing, vanished, a symbolic-link loop, a directory or a special file). The locator is
+    already absolute and the stat follows links, so it is not resolved. Comparing evidence belongs to identity.py."""
     if not isinstance(locator, FileLocator):
         raise ValueError(f'Expected a FileLocator, not {locator!r}')
     try:
-        return observe_regular_file(resolve_source_file(locator.path))
+        return observe_regular_file(locator.path)
     except (OSError, ValueError):
         return None
