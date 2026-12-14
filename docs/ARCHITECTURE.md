@@ -143,7 +143,7 @@ A dependency-light local CLI inspects media, creates explicit source-relative ed
 
         The sample → source check needs `sample_offset_ms`, so the reader and `TranscriptProjection` make it.
 - `projection.py` (issue #24, S5d): read-only transcript projection onto an edit plan's edited timeline. It is pure: it reads no file. Current evidence is observed by the caller through `media.observe_file_evidence`, so collecting evidence stays in `media.py`.
-  - **Binding policy (proposed in #24 and awaiting owner approval; its decisions P1–P3 are not approved contracts).**
+  - **Binding policy (proposed in #24; P1–P3 approved by the owner on PR #25 at `0bd0522`, [owner approval](https://github.com/HCAToolkit/calculogic-medialab/pull/25#issuecomment-7693648536)).** The approval authorizes read-only historical projection only. It does not authorize automatic rebinding, content identity verification, extraction provenance or render eligibility.
     - P1, assessment facts. `assess_transcript_binding(plan, document, current)` returns a `BindingAssessment`. It compares **recorded source bindings**, the plan's and the transcript's, not whole plans or transcripts.
       - `current` is required, and the caller states it explicitly:
         - `SizeMtimeEvidence`: what an attempted observation of the plan's locator returned;
@@ -204,7 +204,10 @@ These names are a project-level decision recorded on issue #1, not a canonical C
 ## Target architecture (proposed, not current runtime truth)
 Independent asset/stream identity, multi-file session mapping, observation providers (speech, silence, VAD, alignment), edit policies, persistent edit revisions, composition, render jobs, output verification, CLI and MCP adapters. Project roots and authorized directories, bounded result pagination and explicit job cancellation precede remote integration. AI peer review is a separate optional integration, not a rendering dependency. No browser scraping.
 
-Proposed temporal and media identity contracts (issue #11, S5) are in [TEMPORAL_AND_MEDIA_IDENTITY.md](TEMPORAL_AND_MEDIA_IDENTITY.md). They await review and owner approval, and they describe no current runtime behavior; the sections above remain the record of current behavior.
+The temporal and media identity contracts (issue #11, S5) are in [TEMPORAL_AND_MEDIA_IDENTITY.md](TEMPORAL_AND_MEDIA_IDENTITY.md).
+- The owner approved them, and the recommendations for U1–U11, at `6f8f5dd` ([PR #12, owner approval](https://github.com/HCAToolkit/calculogic-medialab/pull/12#issuecomment-7675918493)).
+- Approving a contract does not implement it, and approving a recommendation to defer a decision does not resolve that decision.
+- Only what reviewed slices implemented (U11 and S5a–S5d) is current behavior, and the sections above remain the record of it. The rest of that document is approved design, not current runtime behavior.
 
 ## Bootstrap limits
 Only one source per edit, 1–32 ordered keep intervals, 30 fps nominal input, H.264/AAC output, mono/stereo or other FFmpeg-supported audio layouts, no transitions, no vertical composition or direct transcription in CLI yet. Source signature (size + mtime) detects ordinary edits, not adversarial content changes. An input with incorrect nominal frame rate or variable timestamps needs a future frame-index verification path. The CLI is not a security sandbox. No public licensing decision is made.
