@@ -1,14 +1,18 @@
-"""Inspect a local source without modifying it; owns source-file and probe-value validation."""
+"""Inspect a local source without modifying it: source-file resolution, revision evidence collection and
+FFprobe process execution. FFprobe interpretation belongs to ffprobe_timing.py."""
 import errno
 import json
 import os
-import re
 import stat
 import subprocess
 import sys
-from fractions import Fraction
+import threading
 from pathlib import Path
-from .identity import FileLocator, SizeMtimeEvidence
+from . import ffprobe_timing
+from .identity import FileLocator, SizeMtimeEvidence, check_evidence
+from .media_observations import (
+    LocalObservationContext, ObservationError, ObservationOperation, ObservationResult, PassExecution, PassKind,
+    PassRef, StopReason)
 
 
 def _is_legacy_symlink_loop(exc):
@@ -39,32 +43,8 @@ def inspect_media(source):
     return json.loads(result.stdout)
 
 
-# Accepted FFprobe value representations; see docs/ARCHITECTURE.md (media.py).
-# [0-9] rather than \d: only ASCII digits, as FFprobe emits.
-_RATIONAL = re.compile(r'[+-]?[0-9]+/[0-9]+')
-_DECIMAL = re.compile(r'[+-]?[0-9]+(?:\.[0-9]+)?')
-
-
-def probe_value(stream, field, default=None, *, label=None):
-    """Parse an FFprobe rational or decimal field exactly.
-
-    Accepts only rational ('30000/1001') or decimal ('-0.021000') strings and
-    non-bool ints. Anything else, including '0/0', 'N/A', floats and other
-    types, raises ValueError naming the field and its owner (`label`, default
-    'Stream <index>'). Well-formed does not mean eligible: callers apply their
-    own constraints.
-    """
-    raw = stream.get(field, default)
-    where = label or f'Stream {stream.get("index", "?")}'
-    if raw is None:
-        raise ValueError(f'{where} has no {field} metadata')
-    if type(raw) is int:
-        return Fraction(raw)
-    if isinstance(raw, str) and _DECIMAL.fullmatch(raw):
-        return Fraction(raw)
-    if isinstance(raw, str) and _RATIONAL.fullmatch(raw) and int(raw.split('/')[1]) != 0:
-        return Fraction(raw)
-    raise ValueError(f'{where} has invalid {field} metadata: {raw!r}')
+# The exact FFprobe value parser is owned by ffprobe_timing.py (issue #29); re-exported here unchanged.
+probe_value = ffprobe_timing.probe_value
 
 
 def source_signature(source):
@@ -91,3 +71,152 @@ def observe_file_evidence(locator):
         return observe_regular_file(locator.path)
     except (OSError, ValueError):
         return None
+
+
+# --- Stream timing observation (issue #29, PO-1) -------------------------------------------------------------
+
+_FFPROBE_COMMAND = ('ffprobe',)  # the provider program; tests substitute a fake provider
+_METADATA_OUTPUT_LIMIT = 16 * 1024 * 1024  # bytes; the metadata pass's output grows only with stream count
+_TOO_LONG = object()
+
+
+def _bounded_lines(stream):
+    """Yield each line of a binary stream without its line ending, never reading more than one bounded line
+    at a time. An over-long line yields _TOO_LONG once and ends the iteration."""
+    limit = ffprobe_timing.MAX_LINE_LENGTH
+    while True:
+        line = stream.readline(limit + 2)  # room for the line ending, so a line at the cap is whole
+        if not line:
+            return
+        if line.endswith(b'\n'):
+            line = line[:-2] if line.endswith(b'\r\n') else line[:-1]
+        if len(line) > limit:
+            yield _TOO_LONG
+            return
+        yield line
+
+
+class _StderrCounter(threading.Thread):
+    """Drains a binary stream concurrently and only counts its lines; text is never kept. Reads are bounded,
+    so an over-long line costs one bounded buffer and counts as one line."""
+
+    def __init__(self, stream):
+        super().__init__(name='ffprobe-stderr-counter', daemon=True)
+        self.stream = stream
+        self.count = 0
+
+    def run(self):
+        partial = False
+        limit = ffprobe_timing.MAX_LINE_LENGTH + 2
+        while True:
+            chunk = self.stream.readline(limit)
+            if not chunk:
+                break
+            partial = not chunk.endswith(b'\n')
+            if not partial:
+                self.count += 1
+        if partial:
+            self.count += 1
+
+
+def _read_limited(stream, limit):
+    """Read a binary stream to its end in bounded chunks: (data, False), or (partial data, True) as soon as it
+    exceeds `limit`. Memory follows the output's actual size, not the limit."""
+    chunks, size = [], 0
+    while True:
+        chunk = stream.read1(65536)
+        if not chunk:
+            return b''.join(chunks), False
+        size += len(chunk)
+        if size > limit:
+            return b'', True
+        chunks.append(chunk)
+
+
+def _start(selection, path):
+    """Start an FFprobe pass reading `path`; OSError propagates when it cannot be started."""
+    arguments = (*_FFPROBE_COMMAND, *ffprobe_timing.pass_arguments(selection), str(path))
+    return subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def _start_counter(process):
+    counter = _StderrCounter(process.stderr)
+    counter.start()
+    return counter
+
+
+def _finish(process, counter, terminate):
+    """Terminate (when asked and still running), reap the child and join the stderr reader if it started.
+    Runs on every exit path from the moment the child exists, including a failure to create or start the
+    stderr reader, a consumer exception and KeyboardInterrupt."""
+    try:
+        if terminate and process.poll() is None:
+            process.kill()
+    finally:
+        process.stdout.close()
+        process.wait()
+        if counter is not None and counter.ident is not None:
+            counter.join()
+        process.stderr.close()
+
+
+def _run_metadata_pass(path, pass_ref):
+    process = _start(ffprobe_timing.METADATA_SELECTION, path)
+    counter, normal, too_large = None, False, False
+    try:  # the child is owned from here: every exit path below reaps it
+        counter = _start_counter(process)
+        output, too_large = _read_limited(process.stdout, _METADATA_OUTPUT_LIMIT)
+        normal = True
+    finally:
+        _finish(process, counter, terminate=not normal or too_large)
+    if too_large:
+        raise ObservationError('FFprobe metadata output exceeds its size limit')
+    if process.returncode != 0:
+        raise ObservationError(f'FFprobe metadata pass exited with status {process.returncode}')
+    return output, PassExecution(pass_ref, True, True, 0, counter.count, StopReason.NO, True)
+
+
+def _run_packet_pass(path, aggregator, pass_ref):
+    try:
+        process = _start(ffprobe_timing.PACKET_SELECTION, path)
+    except OSError:
+        process = None
+    if process is None:  # recorded, not raised: metadata observations are still returned
+        return PassExecution(pass_ref, True, False, None, 0, StopReason.NO, False)
+    counter, normal = None, False
+    try:  # the child is owned from here: every exit path below reaps it
+        counter = _start_counter(process)
+        for line in _bounded_lines(process.stdout):
+            if line is _TOO_LONG:
+                aggregator.line_too_long()
+                break
+            if not aggregator.feed(line):
+                break
+        else:
+            aggregator.end_of_output()
+        normal = True
+    finally:
+        _finish(process, counter, terminate=not normal or aggregator.stopped is not StopReason.NO)
+    return PassExecution(pass_ref, True, True, process.returncode, counter.count, aggregator.stopped,
+                         aggregator.structurally_complete_end)
+
+
+def observe_stream_timing(source):
+    """Observe one source's stream timing read only, with one metadata pass and one streaming packet pass.
+
+    Returns an ObservationResult: `result.observations` is shareable; `result.local` (and so the result as a
+    whole) is machine-local. The passes are bracketed by revision evidence, and only its outcome is shared.
+    """
+    path = resolve_source_file(source)
+    initial = observe_regular_file(path)
+    operation = ObservationOperation.new()
+    output, metadata_execution = _run_metadata_pass(path, PassRef(operation, PassKind.METADATA))
+    metadata = ffprobe_timing.interpret_metadata(output, operation)
+    aggregator = ffprobe_timing.PacketAggregator(metadata.indexes)
+    packet_execution = _run_packet_pass(path, aggregator, PassRef(operation, PassKind.PACKETS))
+    locator = FileLocator(str(path))
+    final = observe_file_evidence(locator)
+    evidence_check = check_evidence(initial, final)
+    observations = ffprobe_timing.assemble_observations(
+        metadata, aggregator, metadata_execution, packet_execution, evidence_check.outcome)
+    return ObservationResult(observations, LocalObservationContext(operation, locator, initial, final, evidence_check))
