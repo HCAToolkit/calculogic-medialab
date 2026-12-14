@@ -1,9 +1,7 @@
 """Import FFmpeg Whisper segment observations with explicit source mapping."""
-import copy
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
 from .identity import FileLocator, SourceBinding, check_evidence
 from .media import observe_file_evidence, observe_regular_file, resolve_source_file
 from .temporal import SourceRange
@@ -62,20 +60,57 @@ def check_transcript_source(document):
 # Segment observations for consumers (issue #24, S5d); docs/ARCHITECTURE.md (transcription.py).
 # Each reader validates only what it returns and never modifies the document.
 
+def _nonnegative_int(value, what):
+    if type(value) is not int or value < 0:
+        raise ValueError(f'Expected {what} as a nonnegative integer, not {value!r}')
+    return value
+
+
 @dataclass(frozen=True)
 class TranscriptProvenance:
+    """Provider provenance. Only segment granularity is supported: there is no word timing."""
     provider: str
     timing_granularity: str
     sample_offset_ms: int
 
+    def __post_init__(self):
+        if type(self.provider) is not str or not self.provider:
+            raise ValueError(f'Expected a nonempty provider, not {self.provider!r}')
+        if self.timing_granularity != 'segment':
+            raise ValueError(f'Expected segment timing granularity, not {self.timing_granularity!r}')
+        _nonnegative_int(self.sample_offset_ms, 'sample_offset_ms')
+
 
 @dataclass(frozen=True)
 class TranscriptObservation:
-    """One recognizer segment as recorded. `record` is a read-only deep copy of the original entry."""
+    """One recognizer segment as recorded. `snapshot` is the whole original entry as JSON text, immutable at
+    every depth; `record` returns a new detached dictionary on every access, so nothing can change it."""
     index: int
     source_range: SourceRange
     text: str
-    record: MappingProxyType
+    snapshot: str
+
+    def __post_init__(self):
+        _nonnegative_int(self.index, 'an observation index')
+        if not isinstance(self.source_range, SourceRange):
+            raise ValueError(f'Expected a SourceRange, not {self.source_range!r}')
+        if not isinstance(self.text, str):
+            raise ValueError(f'Expected text as a string, not {self.text!r}')
+        if type(self.snapshot) is not str:
+            raise ValueError('Expected the recorded entry as JSON text')
+        try:
+            record = json.loads(self.snapshot)
+        except ValueError:
+            raise ValueError('Expected the recorded entry as JSON text') from None
+        if not isinstance(record, dict):
+            raise ValueError('Expected the recorded entry as a JSON object')
+        recorded = (record.get('source_start_ms'), record.get('source_end_ms'), record.get('text'))
+        if recorded != (self.source_range.start_ms, self.source_range.end_ms, self.text):
+            raise ValueError('Source range and text must equal the recorded entry')
+
+    @property
+    def record(self):
+        return json.loads(self.snapshot)
 
 
 def _field(document, field, where='transcript'):
@@ -86,18 +121,10 @@ def _field(document, field, where='transcript'):
 
 
 def transcript_provenance(document):
-    """Provider provenance of a v1 or v2 transcript. Only segment granularity is supported: no word timing."""
+    """Provider provenance of a v1 or v2 transcript, validated by TranscriptProvenance."""
     _transcript_version(document)
-    provider = _field(document, 'provider')
-    if type(provider) is not str or not provider:
-        raise ValueError(f'Expected a nonempty provider, not {provider!r}')
-    granularity = _field(document, 'timing_granularity')
-    if granularity != 'segment':
-        raise ValueError(f'Expected segment timing granularity, not {granularity!r}')
-    offset = _field(document, 'sample_offset_ms')
-    if type(offset) is not int or offset < 0:
-        raise ValueError(f'Expected a nonnegative integer sample_offset_ms, not {offset!r}')
-    return TranscriptProvenance(provider, granularity, offset)
+    return TranscriptProvenance(_field(document, 'provider'), _field(document, 'timing_granularity'),
+                                _field(document, 'sample_offset_ms'))
 
 
 def transcript_observations(document):
@@ -122,5 +149,9 @@ def transcript_observations(document):
         text = _field(item, 'text', where)
         if not isinstance(text, str):
             raise ValueError(f'Expected text as a string in {where}')
-        observations.append(TranscriptObservation(index, source, text, MappingProxyType(copy.deepcopy(item))))
+        try:
+            snapshot = json.dumps(item, ensure_ascii=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f'Expected {where} to be JSON: {exc}') from None
+        observations.append(TranscriptObservation(index, source, text, snapshot))
     return tuple(observations)

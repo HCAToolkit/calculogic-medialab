@@ -20,6 +20,12 @@ def _tuple_of(value, kind, what):
     return value
 
 
+def _domain(value, what):
+    if not isinstance(value, DomainKey):
+        raise ValueError(f'Expected {what} as a DomainKey, not {value!r}')
+    return value
+
+
 def _unique_occurrences(items):
     occurrences = [item.occurrence for item in items]
     if len(set(occurrences)) != len(occurrences):
@@ -79,18 +85,21 @@ class PointMapping:
 
 @dataclass(frozen=True)
 class PointLookup:
-    """Zero or more results in segment order. Zero means unmapped: never snapped to a nearby point."""
+    """Zero or more results in to_domain, in segment order. Zero means unmapped: never snapped to a nearby
+    point. The query domain and to_domain name the relation even when there are no results."""
     query: MediaTime
+    to_domain: DomainKey
     results: tuple
 
     def __post_init__(self):
         if not isinstance(self.query, MediaTime):
             raise ValueError(f'Expected a MediaTime query, not {self.query!r}')
+        if _domain(self.to_domain, 'to_domain') == self.query.domain:
+            raise ValueError('to_domain must differ from the query domain')
         _tuple_of(self.results, PointMapping, 'results')
         _unique_occurrences(self.results)
-        domains = {result.time.domain for result in self.results}
-        if len(domains) > 1 or self.query.domain in domains:
-            raise ValueError('Results must share one domain, different from the query domain')
+        if any(result.time.domain != self.to_domain for result in self.results):
+            raise ValueError('Every result must be in to_domain')
 
     @property
     def mapped(self):
@@ -100,20 +109,24 @@ class PointLookup:
 @dataclass(frozen=True)
 class RangeProjection:
     """Fragments (at most one per segment, in segment order) and unmapped parts (maximal, in position
-    order) that together cover the query exactly. Fragments are never merged or stretched over a gap."""
+    order) that together cover the query exactly. Fragments are never merged or stretched over a gap; they may
+    overlap one another in a many-valued relation, but never an unmapped part."""
     query: TimeRange
+    to_domain: DomainKey
     fragments: tuple
     unmapped: tuple
 
     def __post_init__(self):
         if not isinstance(self.query, TimeRange):
             raise ValueError(f'Expected a TimeRange query, not {self.query!r}')
+        if _domain(self.to_domain, 'to_domain') == self.query.domain:
+            raise ValueError('to_domain must differ from the query domain')
         _tuple_of(self.fragments, RangeFragment, 'fragments')
         _tuple_of(self.unmapped, TimeRange, 'unmapped parts')
         _unique_occurrences(self.fragments)
         covered = [f.from_range for f in self.fragments]
-        if len({f.to_range.domain for f in self.fragments}) > 1:
-            raise ValueError('Fragments must map into one domain')
+        if any(f.to_range.domain != self.to_domain for f in self.fragments):
+            raise ValueError('Every fragment must map into to_domain')
         if any(r.domain != self.query.domain for r in (*covered, *self.unmapped)):
             raise ValueError('Fragments and unmapped parts must be in the query domain')
         if [(r.start, r.end) for r in self.unmapped] != _merged(self.unmapped):
@@ -133,9 +146,8 @@ class TranslationMapping:
     segments: tuple
 
     def __post_init__(self):
-        for domain in (self.from_domain, self.to_domain):
-            if not isinstance(domain, DomainKey):
-                raise ValueError(f'Expected a DomainKey, not {domain!r}')
+        _domain(self.from_domain, 'from_domain')
+        _domain(self.to_domain, 'to_domain')
         if self.from_domain == self.to_domain:
             raise ValueError('A mapping relates two different domains')
         _tuple_of(self.segments, MappingSegment, 'segments')
@@ -154,7 +166,7 @@ class TranslationMapping:
         """Every image of a from-domain time, in segment order."""
         self._check(time, MediaTime, self.from_domain)
         t = time.seconds
-        return PointLookup(time, tuple(PointMapping(s.occurrence, MediaTime(self.to_domain, t + s.offset))
+        return PointLookup(time, self.to_domain, tuple(PointMapping(s.occurrence, MediaTime(self.to_domain, t + s.offset))
                                        for s in self.segments if s.from_range.start <= t < s.from_range.end))
 
     def reverse(self, time):
@@ -178,7 +190,7 @@ class TranslationMapping:
             cursor = end
         if cursor < query.end:
             unmapped.append(TimeRange(self.from_domain, cursor, query.end))
-        return RangeProjection(query, tuple(fragments), tuple(unmapped))
+        return RangeProjection(query, self.to_domain, tuple(fragments), tuple(unmapped))
 
     def inverse(self):
         """The same segments from to_domain back to from_domain, with occurrences and order kept."""

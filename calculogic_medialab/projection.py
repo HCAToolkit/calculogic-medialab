@@ -10,7 +10,7 @@ from enum import Enum
 from .editing import EditPlan, edit_mapping, plan_source_binding
 from .identity import EvidenceOutcome, SizeMtimeEvidence, SourceBinding, check_evidence
 from .mapping import RangeFragment, RangeProjection, TranslationMapping
-from .temporal import TimeRange, ms_to_seconds
+from .temporal import DomainKind, TimeRange, ms_to_seconds
 from .transcription import (TranscriptObservation, TranscriptProvenance, transcript_observations,
                             transcript_provenance, transcript_source_binding)
 
@@ -31,6 +31,13 @@ class ProjectionBasis(Enum):
     ASSERTED = 'asserted'          # projected on the caller's explicit statement only
 
 
+class CurrentEvidence(Enum):
+    NOT_CHECKED = 'not_checked'  # no observation of the plan's locator was attempted
+
+
+NOT_CHECKED = CurrentEvidence.NOT_CHECKED
+
+
 class Retention(Enum):
     RETAINED = 'retained'
     PARTIALLY_RETAINED = 'partially_retained'  # the whole text is context: which words survived is unknown
@@ -39,7 +46,8 @@ class Retention(Enum):
 
 @dataclass(frozen=True)
 class BindingAssessment:
-    """P1: the recorded bindings and the evidence observed now at the plan's locator (None: none was given).
+    """P1: a comparison of two recorded source bindings, the plan's and the transcript's, not of whole artifacts.
+    `current` is what an attempted observation of the plan's locator returned (None: no evidence) or NOT_CHECKED.
     Every fact and the status (P2) are derived, so an assessment cannot contradict its own inputs."""
     plan_binding: SourceBinding
     transcript_binding: SourceBinding
@@ -51,8 +59,8 @@ class BindingAssessment:
                 raise ValueError(f'Expected a SourceBinding, not {binding!r}')
         if self.plan_binding.evidence is None:
             raise ValueError('An edit plan binding always records evidence')
-        if self.current is not None and not isinstance(self.current, SizeMtimeEvidence):
-            raise ValueError(f'Expected current evidence as SizeMtimeEvidence or None, not {self.current!r}')
+        if self.current is not NOT_CHECKED and self.current is not None and not isinstance(self.current, SizeMtimeEvidence):
+            raise ValueError(f'Expected current evidence as SizeMtimeEvidence, None or NOT_CHECKED, not {self.current!r}')
 
     @property
     def locator_relation(self):
@@ -66,7 +74,10 @@ class BindingAssessment:
 
     @property
     def current_check(self):
-        """The plan's evidence against the current observation. Reported only: it never changes the status."""
+        """The plan's evidence against the current observation, or None when NOT_CHECKED. Reported only: it never
+        changes the status."""
+        if self.current is NOT_CHECKED:
+            return None
         return check_evidence(self.plan_binding.evidence, self.current)
 
     @property
@@ -80,10 +91,15 @@ class BindingAssessment:
 
 
 def assess_transcript_binding(plan, document, current):
-    """Assess whether a v1 or v2 transcript's source is the plan's source, from what both recorded."""
+    """Compare the source bindings a plan and a v1 or v2 transcript recorded. `current` is required: evidence or
+    None from an attempted observation of the plan's locator, or NOT_CHECKED. No I/O happens here."""
     if not isinstance(plan, EditPlan):
         raise ValueError(f'Expected an EditPlan, not {type(plan).__name__}')
     return BindingAssessment(plan_source_binding(plan), transcript_source_binding(document), current)
+
+
+def _seconds(source_range):
+    return ms_to_seconds(source_range.start_ms), ms_to_seconds(source_range.end_ms)
 
 
 @dataclass(frozen=True)
@@ -92,11 +108,25 @@ class TranscriptFragment:
     observation: TranscriptObservation
     fragment: RangeFragment
 
+    def __post_init__(self):
+        if not isinstance(self.observation, TranscriptObservation) or not isinstance(self.fragment, RangeFragment):
+            raise ValueError('Expected a TranscriptObservation and a RangeFragment')
+        start, end = _seconds(self.observation.source_range)
+        if not start <= self.fragment.from_range.start < self.fragment.from_range.end <= end:
+            raise ValueError("A fragment must lie within its observation's source range")
+
 
 @dataclass(frozen=True)
 class ObservationProjection:
+    """An observation and the projection of exactly its own source range."""
     observation: TranscriptObservation
     projection: RangeProjection
+
+    def __post_init__(self):
+        if not isinstance(self.observation, TranscriptObservation) or not isinstance(self.projection, RangeProjection):
+            raise ValueError('Expected a TranscriptObservation and a RangeProjection')
+        if (self.projection.query.start, self.projection.query.end) != _seconds(self.observation.source_range):
+            raise ValueError("The projection's query must be the observation's source range")
 
     @property
     def fragments(self):
@@ -115,11 +145,38 @@ class ObservationProjection:
 
 @dataclass(frozen=True)
 class TranscriptProjection:
+    """A projection result. It cannot claim a basis its own assessment contradicts, but it is not proof that a
+    caller made an assertion."""
     assessment: BindingAssessment
     basis: ProjectionBasis
     provenance: TranscriptProvenance
     mapping: TranslationMapping
     observations: tuple
+
+    def __post_init__(self):
+        if not isinstance(self.assessment, BindingAssessment) or not isinstance(self.basis, ProjectionBasis):
+            raise ValueError('Expected a BindingAssessment and a ProjectionBasis')
+        corroborated = self.assessment.status is BindingStatus.CORROBORATED
+        if (self.basis is ProjectionBasis.CORROBORATED) != corroborated:
+            raise ValueError(f'Basis {self.basis.value} contradicts binding status {self.assessment.status.value}')
+        if not isinstance(self.provenance, TranscriptProvenance) or not isinstance(self.mapping, TranslationMapping):
+            raise ValueError('Expected a TranscriptProvenance and a TranslationMapping')
+        if (self.mapping.from_domain.kind, self.mapping.to_domain.kind) != (DomainKind.SOURCE, DomainKind.EDITED):
+            raise ValueError('Expected a source -> edited mapping')
+        if type(self.observations) is not tuple or not all(isinstance(o, ObservationProjection) for o in self.observations):
+            raise ValueError('Expected observations as a tuple of ObservationProjection')
+        offset = self.provenance.sample_offset_ms
+        for position, item in enumerate(self.observations):
+            observation, projection = item.observation, item.projection
+            if observation.index != position:
+                raise ValueError('Observations must be every segment, in document order')
+            record = observation.record
+            sample = (record.get('sample_start_ms'), record.get('sample_end_ms'))
+            if any(type(t) is not int for t in sample) or (sample[0] + offset, sample[1] + offset) != (
+                    observation.source_range.start_ms, observation.source_range.end_ms):
+                raise ValueError(f'Observation {position}: sample times plus sample_offset_ms differ from its source range')
+            if projection.query.domain != self.mapping.from_domain or projection != self.mapping.project(projection.query):
+                raise ValueError(f'Observation {position}: the projection does not agree with the mapping')
 
     @property
     def fragments(self):
@@ -144,7 +201,7 @@ def project_transcript(plan, document, assessment, assert_same_source=False):
     if not isinstance(assessment, BindingAssessment):
         raise ValueError(f'Expected a BindingAssessment, not {assessment!r}')
     if assess_transcript_binding(plan, document, assessment.current) != assessment:
-        raise ValueError('The assessment was made for another plan or transcript')
+        raise ValueError("The assessment compared another recorded source binding than this plan's or transcript's")
     basis = _basis(assessment, assert_same_source)
     provenance, observations = transcript_provenance(document), transcript_observations(document)
     mapping = edit_mapping(plan)

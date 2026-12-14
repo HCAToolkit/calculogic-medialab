@@ -59,13 +59,12 @@ def plan_source_binding(plan):
     return SourceBinding(FileLocator(plan.source), SizeMtimeEvidence(plan.size_bytes, plan.mtime_ns))
 
 
-def edit_mapping(plan, scope=None):
+def edit_mapping(plan):
     """Source -> edited mapping of the keep ranges, laid end to end from edited 0 in plan order; keep range n is
     occurrence kn. Edit intent, not render realization: no probe, grid quantization or output frame is involved.
-    Without a scope a new OperationScope is made, so two adaptations never share domains by accident."""
+    Every call makes a new OperationScope, so no two adaptations, of one plan or of two, share a domain."""
     plan = _edit_plan(plan)
-    if scope is None:
-        scope = OperationScope('edit plan v1')
+    scope = OperationScope('edit plan v1')
     source, edited = DomainKey(DomainKind.SOURCE, scope), DomainKey(DomainKind.EDITED, scope)
     segments, cursor = [], ms_to_seconds(0)
     for n, keep in enumerate(plan.keep, start=1):
