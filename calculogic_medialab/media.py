@@ -5,19 +5,29 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from fractions import Fraction
 from pathlib import Path
 from .identity import FileLocator, SizeMtimeEvidence
 
 
+def _is_legacy_symlink_loop(exc):
+    """True only for CPython's pre-3.13 Path.resolve diagnostic: RuntimeError("Symlink loop from ...")."""
+    return (sys.version_info < (3, 13) and type(exc) is RuntimeError
+            and str(exc).startswith('Symlink loop from '))
+
+
 def resolve_source_file(source):
     """Resolve a media source path; the source must be an existing regular file."""
+    unresolved = Path(source)
     try:
-        path = Path(source).resolve(strict=True)
+        path = unresolved.resolve(strict=True)
     except RuntimeError as exc:
         # Before Python 3.13 a symbolic-link loop is reported as RuntimeError; report it as the
-        # OSError (ELOOP) that 3.13+ raises, so callers see one failure type (issue #22).
-        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(source)) from exc
+        # OSError (ELOOP) that 3.13+ raises (issue #22). Any other RuntimeError propagates.
+        if not _is_legacy_symlink_loop(exc):
+            raise
+        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(unresolved)) from exc
     if not path.is_file():
         raise ValueError(f'Expected a media file, not a directory or special file: {path}')
     return path
