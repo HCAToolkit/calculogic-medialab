@@ -1,7 +1,9 @@
 """Versioned edit intent; independent of render command construction."""
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from .temporal import SourceRange
+from .identity import FileLocator, SizeMtimeEvidence, SourceBinding
+from .mapping import MappingSegment, TranslationMapping
+from .temporal import DomainKey, DomainKind, OperationScope, SourceRange, TimeRange, ms_to_seconds
 from .media import resolve_source_file, source_signature
 
 
@@ -41,3 +43,32 @@ class EditPlan:
 def create_plan(source, ranges):
     path = resolve_source_file(source)
     return EditPlan(str(path), **source_signature(path), keep=tuple(ranges))
+
+
+# Read-only adaptation (issue #24, S5d); docs/ARCHITECTURE.md (editing.py). Edit plan v1 is unchanged.
+
+def _edit_plan(plan):
+    if not isinstance(plan, EditPlan):
+        raise ValueError(f'Expected an EditPlan, not {type(plan).__name__}')
+    return plan
+
+
+def plan_source_binding(plan):
+    """What the plan recorded about its source: a locator and weak evidence. No identity is assigned."""
+    plan = _edit_plan(plan)
+    return SourceBinding(FileLocator(plan.source), SizeMtimeEvidence(plan.size_bytes, plan.mtime_ns))
+
+
+def edit_mapping(plan):
+    """Source -> edited mapping of the keep ranges, laid end to end from edited 0 in plan order; keep range n is
+    occurrence kn. Edit intent, not render realization: no probe, grid quantization or output frame is involved.
+    Every call makes a new OperationScope, so no two adaptations, of one plan or of two, share a domain."""
+    plan = _edit_plan(plan)
+    scope = OperationScope('edit plan v1')
+    source, edited = DomainKey(DomainKind.SOURCE, scope), DomainKey(DomainKind.EDITED, scope)
+    segments, cursor = [], ms_to_seconds(0)
+    for n, keep in enumerate(plan.keep, start=1):
+        start, end = ms_to_seconds(keep.start_ms), ms_to_seconds(keep.end_ms)
+        segments.append(MappingSegment(f'k{n}', TimeRange(source, start, end), TimeRange(edited, cursor, cursor + end - start)))
+        cursor += end - start
+    return TranslationMapping(source, edited, tuple(segments))

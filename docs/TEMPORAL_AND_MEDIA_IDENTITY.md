@@ -170,11 +170,12 @@ These are three distinct contracts. One generic mapping type does not carry all 
 | Sample → source | Extraction provenance | Proposed |
 | Source → session | Session placement | Deferred with sessions |
 | Session → edited | An edit made against a session | Deferred with sessions |
-| Source → edited | A single-source edit plan (the v1 case) | Proposed (S5d) |
+| Source → edited | A single-source edit plan (the v1 case) | Implemented read-only (S5d, issue #24; `ARCHITECTURE.md`) |
 | Edited → output | A translation **only** where the render configuration justifies it (for example the current renderer, within its quantization); otherwise "not known" | Deferred |
 | Output → published | Publication evidence supplied by the user, for example a platform trim list | Proposed |
 
 - A mapping is exact arithmetic. It does not make an observation more accurate. A recognizer segment mapped through any number of exact mappings is still the recognizer's estimate.
+- Implementation status (S5d, issue #24): translation mappings, operation-local domain keys, the source → edited adapter for edit plan v1 and read-only transcript projection are implemented as described in `ARCHITECTURE.md` (`temporal.py`, `mapping.py`, `editing.py`, `transcription.py`, `projection.py`). Its binding policy is proposed in #24 and awaits owner approval. Composition, the other producers, sessions, rate scaling and serialization are not implemented. Domain keys are operation-local, not revision-backed (U4 stays open).
 
 ## 4. Worked synthetic examples
 
@@ -402,6 +403,6 @@ Each needs its own issue, review and owner approval. The order follows the revie
 2. **S5a — temporal value types (issue #16).** Exact media time, frame rate, frame grid, conversion functions with named policies and explicit outcomes, and tests from section 4. Pure code; no schema or CLI change.
 3. **S5b — renderer eligibility on the probed grid (O1; issue #18).** Only if it establishes a real, reusable eligibility seam: the renderer checks plan ranges against the source's grid at compile time, keeping v1 behavior. No new plan version and no expansion of accepted frame rates.
 4. **S5c — shared identity for transcripts (O3; issue #20).** Revision identity and evidence values and a transcript version that records them, without being forced to introduce a persistent registry or identifier scheme that no binding requires. Reads v1 without fabricating provenance.
-5. **S5d — read-only v1 projection.** A source → edited mapping derived from a v1 plan; projecting transcript segments onto the edited timeline, with explicit unmapped results and the binding limits stated. Needs no new identity storage.
+5. **S5d — read-only v1 projection (issue #24).** A source → edited mapping derived from a v1 plan; projecting transcript segments onto the edited timeline, with explicit unmapped results and the binding limits stated. Needs no new identity storage.
 
 **Separately scoped:** S6 (OBS/MKV investigation) can proceed independently and supplies evidence for U2. Later work: a plan version with exact times, session placement, frame timestamp tables, render realization records, and published-trim records.

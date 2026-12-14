@@ -38,8 +38,58 @@ A dependency-light local CLI inspects media, creates explicit source-relative ed
       - `not_on_grid` occurs only with `exact`, `no_eligible_frames` only with `inward`, and `out_of_bounds` with any policy.
 
       A consumer keeps the grid and the provenance that a result belongs to.
-    - Time domain keys and timeline mappings are not part of this slice (S5d). These values are domain-free numbers on one grid's timeline, and the caller keeps track of which timeline that is.
+    - These values are domain-free numbers on one grid's timeline, and the caller keeps track of which timeline that is.
+  - Time domains (issue #24, S5d; contract in [TEMPORAL_AND_MEDIA_IDENTITY.md](TEMPORAL_AND_MEDIA_IDENTITY.md) §3.1, §3.2 and §3.7). These are pure values, and temporal values do not depend on identity or provider modules.
+    - `DomainKind` names the six kinds of §3.2: `sample`, `source`, `session`, `edited`, `output` and `published`. A kind carries no behavior.
+    - `OperationScope(label)` is an **operation-local** scope.
+      - It equals only itself (identity equality), so two scopes with the same label are different scopes.
+      - The label is for display only.
+      - It lasts as long as the Python objects of one operation. It is never serialized, never a path or stat tuple, never an asset or revision identity, and never compared across operations.
+      - It is the bounded stand-in while revision identity (U4) is undecided. A later revision-backed scope would be a new scope type, not a change to this one.
+    - `DomainKey(kind, scope)` is opaque and comparable: two keys are equal only when the kind and the scope object are the same. Temporal code never interprets a scope.
+    - `MediaTime(domain, seconds)` is an exact time in one domain.
+    - `TimeRange(domain, start, end)` is a half-open, nonempty, exact range in one domain.
+    - Seconds follow `exact_seconds`: `int` or `Fraction`; floats, `bool` and other types raise `ValueError`. A negative time is not rejected here, because §3.1 lets some domains allow one; bounds belong to the producer of each domain.
+    - Comparing or combining values from different domains is rejected by the consumers below. Removed material is never an empty range.
+- `mapping.py` (issue #24, S5d; contract in [TEMPORAL_AND_MEDIA_IDENTITY.md](TEMPORAL_AND_MEDIA_IDENTITY.md) §3.7 and §4.4): pure translation mappings between two domains. It depends only on `temporal.py`.
+  - `MappingSegment(occurrence, from_range, to_range)`: one occurrence of a constant-offset translation. Its invariants:
+    - the occurrence is a nonempty string;
+    - both ranges are `TimeRange`s in different domains, with equal durations.
+
+    `offset` is `to_range.start - from_range.start`. A translation cannot describe a rate change, frame duplication or dropping, or composition.
+  - `TranslationMapping(from_domain, to_domain, segments)`: an ordered tuple of segments. Its invariants:
+    - the two domains differ;
+    - every segment's ranges are in those domains;
+    - occurrences are unique.
+
+    Segment order is the declared order, and every result follows it. Overlap is not rejected on either side, so partial and many-valued relations (reuse §4.4, overlapping sources §4.5) can be represented. An empty mapping is valid: a known relation with nothing mapped.
+  - **Lookups.** Each lookup rejects a query from another domain with `ValueError`, so a domain mismatch never reads as "unmapped".
+    - `forward(time)` and `reverse(time)` return a `PointLookup`: the query, the destination domain `to_domain`, and zero or more `PointMapping(occurrence, time)` results in that domain, in segment order. Zero results means unmapped (removed or unplaced material), never snapped to the nearest mapped point. An empty result still names the relation it was looked up in, through its query domain and `to_domain`.
+    - Ranges are half-open on both sides. A point on a cut belongs to the segment that starts there, and a range's end is never mapped.
+  - **Range projection.** `project(range)` returns a `RangeProjection`:
+    - the query, and the destination domain `to_domain`;
+    - `fragments`, at most one `RangeFragment(occurrence, from_range, to_range)` per segment, in segment order, each the part of that segment the query covers;
+    - `unmapped`, the parts of the query no segment covers, as maximal ranges in position order.
+
+    Fragments are never merged or stretched across a gap, even when they are adjacent in both domains.
+  - `inverse()` swaps the two domains of every segment and keeps occurrences and order. A reverse range projection is `inverse().project(range)`.
+  - Every result type validates its own invariants when constructed, using only its own fields:
+    - a `PointLookup`'s `to_domain` differs from its query's domain, and every result is in `to_domain`, with unique occurrences;
+    - a `RangeProjection`'s fragments map from the query's domain into `to_domain` and lie inside the query, with unique occurrences;
+    - fragments may overlap one another (a many-valued relation); the unmapped parts are sorted, maximal and disjoint from every fragment;
+    - fragments plus unmapped parts cover the query exactly.
+  - All arithmetic is exact `Fraction` arithmetic, with no rounding. A mapping is not evidence: an observation mapped through it keeps the accuracy it had.
+  - **Distinctions:** an unmapped result (a known mapping, no applicable segment) differs from a relationship that is not established. A not-established relationship has no mapping object, and `projection.py` refuses to produce one without a basis.
+  - Not implemented: composition, rate scaling (U9), sessions and serialization (U1).
 - `editing.py`: versioned immutable plan data (source path and stat signature, keep ranges), validation and duration calculation. Plan creation resolves its source through `media.py`, so the same regular-file rule applies. No FFmpeg command knowledge. Plan paths are machine-local and must not be committed.
+  - Read-only adaptation (issue #24, S5d). Edit plan v1, its validation and its 100 ms grid restriction are unchanged.
+    - `plan_source_binding(plan)` returns what the plan recorded, `SourceBinding(FileLocator(source), SizeMtimeEvidence(size_bytes, mtime_ns))`. It assigns no identity.
+    - `edit_mapping(plan)` builds the source → edited `TranslationMapping` of the plan's keep ranges:
+      - the domains are `DomainKey(source, scope)` and `DomainKey(edited, scope)`, where `scope` is a new `OperationScope` made by every call. A caller cannot supply a scope, so no two adaptations, of the same plan or of different plans, share a domain. Generic `TranslationMapping` construction can still share keys explicitly where a later consumer establishes a relationship;
+      - the edited timeline starts at 0, and the keep ranges are laid end to end in plan order;
+      - keep range `n` (1-based, plan order) is occurrence `kn`, with exact source times `ms/1000` s;
+      - adjacent keep ranges stay separate segments with separate occurrences.
+    - The mapping records **edit intent, not render realization**. An edited position is not an output frame position: the renderer, its eligibility checks and its quantization are not consulted, and no probe or file is read.
 - `rendering.py`: compile and execute the bounded FFmpeg plan; re-probe source, read stream timing through the `media.py` value parser (so invalid metadata is rejected rather than crashing), reject stale source signature, restrict to one zero-start 30 fps video with zero-start audio, preserve all audio streams in their order. Exact frame alignment assumes CFR input; variable frame rate is outside this slice and reported rates alone cannot establish CFR. Audio stream roles and creative sync require playback checks. No data/timecode stream in outputs. Output metadata policy (approved on issue #1): inherited source chapters and inherited container and stream descriptive metadata (for example `title`, `artist`, `comment`, stream `language`) are excluded explicitly, not left to FFmpeg defaults or to the filter graph incidentally dropping stream tags, because source chapter times are in the source time domain, not the edited timeline. The render command disables each inherited mapping scope separately: global metadata, per-stream metadata and chapters. These metadata mapping options do not alter the technical encoding configuration (codec parameters, dimensions, frame rate, sample rate, channel layout, colour properties); this is not a promise that re-encoding preserves every source technical property. Muxer- and encoder-generated tags (for example `major_brand`, `encoder`) may appear; they describe the output, not the source. Chapter remapping and configurable metadata preservation are future capabilities built on temporal mappings. Encode H.264 and AAC. No-overwrite, staging and cleanup belong to `publication.py` (see below); FFmpeg writes only to the exclusively reserved staging file.
   - Temporal eligibility (issue #18, S5b): `eligible_render(plan, metadata)` makes every eligibility decision and returns an immutable `EligibleRender`. Both command construction and output expectations consume it, so they share one interpretation of the eligible frame ranges.
     - The checks and their messages are unchanged, and run in this order:
@@ -70,6 +120,74 @@ A dependency-light local CLI inspects media, creates explicit source-relative ed
     - v2 evidence describes the source as observed at import, not when the sample was extracted. A change between extraction and import is not detected.
     - A `match` is weak-evidence agreement, not proof of identical content (`identity.py`).
     - A moved source gives `unavailable` at the recorded locator. Finding the file elsewhere and rebinding to it needs explicit confirmation and is not implemented.
+  - Segment observations for consumers (issue #24, S5d). These readers validate only what they return, for v1 and v2 documents alike. Neither modifies the document. Each raises `ValueError`, naming the segment index for a segment and the field when one is missing.
+    - `transcript_provenance(document)` returns `TranscriptProvenance(provider, timing_granularity, sample_offset_ms)`. The value validates itself when constructed:
+      - `provider` is a nonempty string;
+      - `timing_granularity` must be `segment`, because consumers rely on segment granularity: there is no word timing;
+      - `sample_offset_ms` is a non-negative integer, not `bool`.
+    - `transcript_observations(document)` returns one `TranscriptObservation` per entry of `segments`, in document order:
+      - `segments` is a list, and each entry is an object;
+      - `sample_start_ms`, `sample_end_ms`, `source_start_ms` and `source_end_ms` are integer milliseconds forming nonempty `SourceRange`s;
+      - each source time equals its sample time plus `sample_offset_ms`, which is the recorded sample → source relation;
+      - `text` is a string.
+    - `TranscriptObservation(index, source_range, text, snapshot)` keeps the original entry as `snapshot`, a JSON text of the whole entry: sample boundaries, text, language and any other field, nothing discarded. A string cannot be changed, so the stored entry is immutable at every depth. Changing the document afterwards does not change it.
+      - `record` returns a new, detached dictionary parsed from the snapshot on every access. Changing a returned record, including nested objects and lists, never changes the observation or any later `record`.
+      - An entry that cannot be written as JSON raises `ValueError`. JSON documents always can.
+      - The value validates itself when constructed:
+        - `index` is a non-negative integer, not `bool`;
+        - `source_range` is a `SourceRange`, and `text` is a string;
+        - the snapshot is a JSON object that passes the same recorded-segment validation as the reader: its `sample_start_ms`, `sample_end_ms`, `source_start_ms` and `source_end_ms` form `SourceRange`s, so each is an `int` (not `bool` or `float`), non-negative, and each range is nonempty; its `text` is a string. Missing fields raise `ValueError`;
+        - the recorded source range, as a `SourceRange`, equals `source_range`, and the recorded text equals `text`. Values that are merely equal, such as `31000.0` or `False`, are rejected by the validation above, not accepted by equality.
+
+        `sample_range` returns the recorded sample range as a `SourceRange`. The validation is one function in `transcription.py`, shared by the reader and the constructor.
+
+        The sample → source check needs `sample_offset_ms`, so the reader and `TranscriptProjection` make it.
+- `projection.py` (issue #24, S5d): read-only transcript projection onto an edit plan's edited timeline. It is pure: it reads no file. Current evidence is observed by the caller through `media.observe_file_evidence`, so collecting evidence stays in `media.py`.
+  - **Binding policy (proposed in #24 and awaiting owner approval; its decisions P1–P3 are not approved contracts).**
+    - P1, assessment facts. `assess_transcript_binding(plan, document, current)` returns a `BindingAssessment`. It compares **recorded source bindings**, the plan's and the transcript's, not whole plans or transcripts.
+      - `current` is required, and the caller states it explicitly:
+        - `SizeMtimeEvidence`: what an attempted observation of the plan's locator returned;
+        - `None`: an attempted observation returned no evidence (unavailable);
+        - `NOT_CHECKED`: no observation was attempted. Projection does no I/O itself.
+
+      The assessment reports three separate facts:
+      1. `locator_relation`: `same` or `different`, by recorded locator string. The same string does not prove the same file, and different strings do not prove different files (copies, hard links, moves).
+      2. `recorded`: the transcript's recorded evidence checked against the plan's recorded evidence with `identity.check_evidence`. A v1 transcript, or a v2 source record whose evidence is `null`, gives `insufficient`; otherwise a v2 transcript gives `match` or `mismatch`.
+      3. `current_check`: the plan's evidence checked against `current`, giving `match`, `mismatch` or `unavailable`. It is `None` when `current` is `NOT_CHECKED`.
+    - P2, status, derived from the recorded facts only:
+      - `corroborated`: the same locator and a `match` of recorded weak evidence;
+      - `contradicted`: a recorded `mismatch`;
+      - `unverified`: everything else, which covers every v1 transcript, a v2 transcript without recorded evidence, and different locators with matching evidence (a copy, §5.3).
+
+      `current_check` is reported but never changes the status. The projection relates two recorded artifacts and needs neither the file nor its current state. An unavailable file is not a deleted one (§5.3), and a source changed since both were recorded is the renderer's signature concern.
+    - P3, authorization. `project_transcript(plan, document, assessment, assert_same_source=False)`:
+      - projects a `corroborated` binding with basis `corroborated`;
+      - for any other status, requires `assert_same_source=True`, the caller's explicit statement that the transcript's source times are times in the plan's source, and records basis `asserted`. The flag must be a `bool`; any other value raises `ValueError`;
+      - otherwise raises `ValueError` naming the status, and the relationship stays not established;
+      - also raises when the plan's or the transcript's recorded source binding differs from the one the assessment compared. An assessment can be reused for other plans or transcripts with the same recorded bindings. The assertion is not part of the assessment: it applies to that one call only, and it is never stored or transferred.
+    - No status or basis establishes asset identity, revision identity or extraction provenance. A `corroborated` binding is weak-evidence agreement only, and an `asserted` one is only the caller's statement. Nothing is rebound, stored, or written back to the plan or transcript.
+  - **Projection.** The result is a `TranscriptProjection` holding:
+    - the assessment and basis;
+    - the transcript provenance;
+    - the plan's `edit_mapping`;
+    - one `ObservationProjection` per observation, in document order. Each holds the observation and the `RangeProjection` of its source range, mapped from milliseconds exactly.
+  - `retention` is `retained` (no unmapped part), `removed` (no fragment) or `partially_retained` (both).
+  - `fragments` are `TranscriptFragment(observation, fragment)` values. Each references its original observation and its mapping occurrence, and they are ordered by observation, then segment order.
+  - **Result invariants.** A result value cannot be constructed in a contradictory state; each checks only its own fields:
+    - `TranscriptFragment`: the fragment maps a `source`-kind domain to an `edited`-kind domain, and its `from_range` lies within the observation's source range.
+    - `ObservationProjection`: the projection's query is in a `source`-kind domain and is exactly the observation's source range, in seconds; its `to_domain` is `edited`-kind.
+
+      These standalone checks cover domain kinds only. Whether the domains are this plan's mapping's is checked by `TranscriptProjection`, which compares every projection with its mapping.
+    - `TranscriptProjection`:
+      - the basis is `corroborated` exactly when the assessment's status is `corroborated`, and `asserted` otherwise;
+      - the mapping is source → edited;
+      - observation indices are `0, 1, …` in order;
+      - each observation's `sample_range` plus the provenance's `sample_offset_ms` equals its source range (the ranges themselves are already valid, from the observation's own checks);
+      - each range projection is in the mapping's source domain and equals `mapping.project` of its own query, which checks destination domain, occurrences and translation against the mapping.
+
+      A result is not proof that a caller made an assertion. It only cannot claim a basis that its own assessment contradicts.
+  - **Text is never split, distributed, duplicated or truncated.** A fragment carries no text of its own; the observation's whole text stays with the observation. For a `partially_retained` observation that text is context only: the recognizer gave segment timing, so which words survived is unknown. Word-level alignment is deferred.
+  - Not implemented: serialization or CLI output for projections, automatic transcript editing, persistent bindings, rebinding, and sessions.
 - `__main__.py`: CLI argument handling and composition, no domain logic. Error contract: domain modules signal invalid input with `ValueError` (or the `OSError`, `KeyError`, `TypeError` and `CalledProcessError` raised at their own boundaries); the CLI reports these as `Media Lab: <message>` with exit status 1. Other exception types are defects to fix at the owning boundary, not to suppress here. Local user is the trust boundary; do not expose this CLI as a remote service.
 
 ## Generated artifacts
