@@ -102,6 +102,12 @@ def _seconds(source_range):
     return ms_to_seconds(source_range.start_ms), ms_to_seconds(source_range.end_ms)
 
 
+def _source_to_edited(from_domain, to_domain, what):
+    """Standalone kind check only; whether the domains are one plan's mapping's is TranscriptProjection's check."""
+    if (from_domain.kind, to_domain.kind) != (DomainKind.SOURCE, DomainKind.EDITED):
+        raise ValueError(f'Expected {what} from a source domain to an edited domain')
+
+
 @dataclass(frozen=True)
 class TranscriptFragment:
     """One mapped fragment of an observation: references the observation and the mapping occurrence. No text."""
@@ -111,6 +117,7 @@ class TranscriptFragment:
     def __post_init__(self):
         if not isinstance(self.observation, TranscriptObservation) or not isinstance(self.fragment, RangeFragment):
             raise ValueError('Expected a TranscriptObservation and a RangeFragment')
+        _source_to_edited(self.fragment.from_range.domain, self.fragment.to_range.domain, 'a fragment')
         start, end = _seconds(self.observation.source_range)
         if not start <= self.fragment.from_range.start < self.fragment.from_range.end <= end:
             raise ValueError("A fragment must lie within its observation's source range")
@@ -125,6 +132,7 @@ class ObservationProjection:
     def __post_init__(self):
         if not isinstance(self.observation, TranscriptObservation) or not isinstance(self.projection, RangeProjection):
             raise ValueError('Expected a TranscriptObservation and a RangeProjection')
+        _source_to_edited(self.projection.query.domain, self.projection.to_domain, 'a projection')
         if (self.projection.query.start, self.projection.query.end) != _seconds(self.observation.source_range):
             raise ValueError("The projection's query must be the observation's source range")
 
@@ -170,10 +178,8 @@ class TranscriptProjection:
             observation, projection = item.observation, item.projection
             if observation.index != position:
                 raise ValueError('Observations must be every segment, in document order')
-            record = observation.record
-            sample = (record.get('sample_start_ms'), record.get('sample_end_ms'))
-            if any(type(t) is not int for t in sample) or (sample[0] + offset, sample[1] + offset) != (
-                    observation.source_range.start_ms, observation.source_range.end_ms):
+            sample, source = observation.sample_range, observation.source_range
+            if (sample.start_ms + offset, sample.end_ms + offset) != (source.start_ms, source.end_ms):
                 raise ValueError(f'Observation {position}: sample times plus sample_offset_ms differ from its source range')
             if projection.query.domain != self.mapping.from_domain or projection != self.mapping.project(projection.query):
                 raise ValueError(f'Observation {position}: the projection does not agree with the mapping')

@@ -60,6 +60,29 @@ def check_transcript_source(document):
 # Segment observations for consumers (issue #24, S5d); docs/ARCHITECTURE.md (transcription.py).
 # Each reader validates only what it returns and never modifies the document.
 
+def _field(document, field, where='transcript'):
+    try:
+        return document[field]
+    except KeyError:
+        raise ValueError(f'Expected {field} in {where}') from None
+
+
+def _recorded_segment(item, where):
+    """The one validation of a recorded segment entry, shared by the reader and TranscriptObservation: exact,
+    non-negative, nonempty integer sample and source ranges and string text. Offset checks need provenance."""
+    if not isinstance(item, dict):
+        raise ValueError(f'Expected {where} as an object')
+    try:
+        sample = SourceRange(_field(item, 'sample_start_ms', where), _field(item, 'sample_end_ms', where))
+        source = SourceRange(_field(item, 'source_start_ms', where), _field(item, 'source_end_ms', where))
+    except ValueError as exc:
+        raise ValueError(f'Invalid times in {where}: {exc}') from None
+    text = _field(item, 'text', where)
+    if not isinstance(text, str):
+        raise ValueError(f'Expected text as a string in {where}')
+    return sample, source, text
+
+
 def _nonnegative_int(value, what):
     if type(value) is not int or value < 0:
         raise ValueError(f'Expected {what} as a nonnegative integer, not {value!r}')
@@ -96,28 +119,23 @@ class TranscriptObservation:
             raise ValueError(f'Expected a SourceRange, not {self.source_range!r}')
         if not isinstance(self.text, str):
             raise ValueError(f'Expected text as a string, not {self.text!r}')
-        if type(self.snapshot) is not str:
-            raise ValueError('Expected the recorded entry as JSON text')
-        try:
-            record = json.loads(self.snapshot)
-        except ValueError:
-            raise ValueError('Expected the recorded entry as JSON text') from None
-        if not isinstance(record, dict):
-            raise ValueError('Expected the recorded entry as a JSON object')
-        recorded = (record.get('source_start_ms'), record.get('source_end_ms'), record.get('text'))
-        if recorded != (self.source_range.start_ms, self.source_range.end_ms, self.text):
+        _, source, text = _recorded_segment(self.record, f'observation {self.index}')
+        if (source, text) != (self.source_range, self.text):
             raise ValueError('Source range and text must equal the recorded entry')
 
     @property
     def record(self):
-        return json.loads(self.snapshot)
+        if type(self.snapshot) is not str:
+            raise ValueError('Expected the recorded entry as JSON text')
+        try:
+            return json.loads(self.snapshot)
+        except ValueError:
+            raise ValueError('Expected the recorded entry as JSON text') from None
 
-
-def _field(document, field, where='transcript'):
-    try:
-        return document[field]
-    except KeyError:
-        raise ValueError(f'Expected {field} in {where}') from None
+    @property
+    def sample_range(self):
+        """The recorded sample range, as validated at construction."""
+        return _recorded_segment(self.record, f'observation {self.index}')[0]
 
 
 def transcript_provenance(document):
@@ -137,18 +155,9 @@ def transcript_observations(document):
     observations = []
     for index, item in enumerate(segments):
         where = f'segment {index}'
-        if not isinstance(item, dict):
-            raise ValueError(f'Expected {where} as an object')
-        try:
-            sample = SourceRange(_field(item, 'sample_start_ms', where), _field(item, 'sample_end_ms', where))
-            source = SourceRange(_field(item, 'source_start_ms', where), _field(item, 'source_end_ms', where))
-        except ValueError as exc:
-            raise ValueError(f'Invalid times in {where}: {exc}') from None
+        sample, source, text = _recorded_segment(item, where)
         if (source.start_ms, source.end_ms) != (sample.start_ms + offset, sample.end_ms + offset):
             raise ValueError(f'Source times in {where} are not its sample times plus sample_offset_ms')
-        text = _field(item, 'text', where)
-        if not isinstance(text, str):
-            raise ValueError(f'Expected text as a string in {where}')
         try:
             snapshot = json.dumps(item, ensure_ascii=False)
         except (TypeError, ValueError) as exc:
