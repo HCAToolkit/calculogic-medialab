@@ -1,14 +1,15 @@
 # Media timeline evidence (S6, issue #27)
 
-**Status: investigation record, in progress.**
+**Status: investigation record, complete for review.**
 - **Scope.** This records observations for [issue #27](https://github.com/HCAToolkit/calculogic-medialab/issues/27). It decides nothing: no origin convention, duration fallback, stream role rule or eligibility change.
 - **Contracts.** The approved contracts are in [TEMPORAL_AND_MEDIA_IDENTITY.md](TEMPORAL_AND_MEDIA_IDENTITY.md). Section 3.3 there keeps U2 open, and this document supplies evidence for it.
 - **Synthetic evidence (F1–F6):** complete. All six fixtures passed their verification checks.
-- **Real OBS recording (R1):** required and not yet collected. Section 8 gives the procedure. S6 is not complete until R1 is reported.
-- **Decision-input summary (section 9):** preliminary. It is final only after R1.
+- **Real OBS recording (R1):** collected by the owner and reported in section 9. It is 15.817 s long, shorter than the 30–60 s the procedure asked for; the owner accepted it as a specific exception (section 9.1).
+- **Decision-input summary (section 10):** based on F1–F6 and R1. Its recommendations are inputs, not decisions.
 - **Probe revision 2.** The preliminary review of the first probe (commit `7b3657f`) found six method defects; section 7.1 lists them and their corrections. F1–F6 were regenerated, reverified and probed again with the corrected probe. Every measured value in sections 3–6 was unchanged. Sections 5.3 and 5.4 now state the native mapping as conditional and label the comparison columns by coordinate system.
+- **Probe revision 3.** The review of revision 2 (commit `5919740`) found two more method defects: the window budget was per stream instead of per recording, and native comparisons did not account for failed or incomplete passes. Section 7.2 lists them and their corrections. F1–F6 were probed again; every measured value was unchanged. R1 was collected with revision 2 and stays valid (section 7.2).
 
-Everything here was measured on FFmpeg's own muxers. It describes FFmpeg 6.1.1 behavior on synthetic input, not OBS behavior. OBS evidence comes from R1.
+Sections 2–6 were measured on FFmpeg's own muxers. They describe FFmpeg 6.1.1 behavior on synthetic input, not OBS behavior. OBS evidence is in section 9 (R1), measured on the owner's computer with a different ffprobe version (9.1).
 
 ## 1. Method and environment
 
@@ -34,7 +35,7 @@ The method has three parts:
 
 The probe is read only:
 - It runs ffprobe, and with `--native`, `mkvinfo` or `MP4Box`.
-- It decodes every stream once, in a single pass. Standard error of every ffprobe pass is drained by a second thread that only counts lines, so a long error stream cannot block the probe (M6). The text of standard error is never kept.
+- It decodes every stream once, in a single pass, and then reads every packet in a second pass. The native Matroska comparison uses that packet pass; there is no separate packet pass for it. Standard error of every ffprobe pass is drained by a second thread that only counts lines, so a long error stream cannot block the probe (M6). The text of standard error is never kept.
 - It prints a summary limited to the S6 reporting allowlist: no file names, paths, titles, other tags or media content.
 
 The allowlist is enforced on values, not only on field names:
@@ -43,9 +44,12 @@ The allowlist is enforced on values, not only on field names:
 - Renderer exceptions are reported by type. Their message is reported only if it is one of the known v1 renderer messages; a probed value inside such a message is withheld. The independent eligibility checks report pass or fail and the exception type only.
 - Tool versions are reduced to a numeric version (for example `6.1.1`), with no build or configuration text. The operating system is reported by name, with its release only if that is a plain number.
 
-The reporting caps of issue #27 are enforced by count and by time:
-- Per stream and record kind there are at most five windows: the start, the end and at most three anomaly windows.
-- Each start or end window holds at most 10 records and at most 2 s of pts. Each anomaly window holds at most 11 records (5 before, 5 after) and only records within 1 s of the anomaly's pts. Records without a pts, or without a usable time base, cannot be placed in time; they are counted and not shown.
+The reporting caps of issue #27 are enforced per recording, by count and by time:
+- **Five windows per recording**, shared by every stream and both record kinds (packets and decoded frames): the start, the end and at most three anomaly windows.
+- **Each window is a time range of at most 2 s.** The start window begins at the lowest placed pts of any stream and kind; the end window ends at the latest. An anomaly window spans 1 s on each side of the anomaly's presentation time.
+- **Anomaly windows are granted first come, first served** during the decoding pass, to Q2 deviation run starts, non-increasing timestamps and audio continuity breaks of any stream. A centre within 2 s of a granted one is declined, so anomaly windows do not overlap. Declined anomalies are counted, not shown; their examples still appear under their own measurement.
+- **Within a window, each stream and record kind shows at most 10 records** (start: the first 10 in the range; end: the last 10) **or 11 in an anomaly window** (up to 6 at or before the anomaly time and 5 after), in presentation order, with the number of records in the range. While capturing, the probe keeps at most 512 records per stream and window and reports when that limit is reached.
+- Records without a pts, or without a usable time base, cannot be placed in time; they are counted and not shown.
 - At most three examples per anomaly kind, and at most ten distinct values plus one remainder entry per distribution.
 
 Statistics that could not be measured are reported as `null`, never as 0. For example, a Q2 test without a usable rate reports no deviation counts and no histogram.
@@ -205,7 +209,7 @@ Deviation histogram (absolute deviation in ticks; frames per bucket; measured, d
   - the block count equals the packet count;
   - every block holds exactly one frame (no lacing).
 
-  These checks are consistent with both assumptions; equal counts alone would not be. The probe compares timestamps only when every check holds, and labels the result as conditional.
+  These checks are consistent with both assumptions; equal counts alone would not be. The probe compares timestamps only when every check holds and the native read exited with status 0, and labels the result as conditional. Each comparison also states how complete its packet side was: in every fixture the packet pass exited with status 0 and wrote no standard-error lines, which shows that no error was reported, not that coverage was complete.
 - **Conditional comparison** (native block timestamp − demuxer-exposed packet pts, position by position):
   - Video and PCM: 0 for every packet.
   - AAC: +0.021 s for every packet, the CodecDelay at the file's 1 ms timestamp scale. Under these assumptions the first AAC block is at the same native time as the first video block (0 in F1, 1.5 in F3), and the demuxer exposes AAC earlier by the codec delay.
@@ -294,7 +298,28 @@ Scratch checks (not committed) confirmed the corrected behavior with constructed
 - an untestable rate gives `null` deviation statistics and no histogram;
 - 4 MB on standard error, and 200 000 output lines interleaved with standard error, complete with the lines counted.
 
+### 7.2 Corrections from the review of revision 2 (probe revision 3)
+
+| # | Finding on revision 2 (`5919740`) | Correction |
+|---|---|---|
+| P1 | The approved budget is five windows per recording. Revision 2 allowed five windows independently for each stream and record kind. | Windows belong to the recording and are shared by all streams and both record kinds; each shows bounded per-stream excerpts (section 1). Anomaly windows are granted first come, first served, without overlap, and declined anomalies are counted. |
+| P2 | Native comparisons did not account for a failed native read or an incomplete packet pass. | A native read with a nonzero exit status, or one that could not start, presents no comparison and says why. The comparison now uses the main packet pass instead of a second one, and states that pass's completeness: a pass that reported errors qualifies every comparison. The native section reports the native exit status and, when unavailable, the reason (not requested, tool not found, tool could not be started, no reader for the container). |
+
+F1–F6 were regenerated, reverified (8 of 8 checks passed) and probed again with revision 3. Every measured value in sections 3–6 was unchanged; only the window layout changed. In F6 the first anomaly in decoding order is the audio continuity break at frame 2 (0.0425 s); its window is the only anomaly window, and the 21 later anomalies, all within 2 s of it, were declined.
+
+Scratch checks (not committed) confirmed the corrected behavior:
+- six anomaly requests over a 100 s recording gave exactly three non-overlapping anomaly windows plus the start and end windows; every window spans at most 2 s, and every stream shows at most 10 or 11 records;
+- a native read that exits with status 2 presents no comparison; a native reader that cannot be started is reported as unavailable with that reason;
+- a truncated MKV, whose packet and decoding passes each wrote one standard-error line, gave comparisons marked as qualified by the packet pass;
+- a failed MP4Box read withholds its track values.
+
+**Effect on R1.** R1 was collected with revision 2 (SHA-256 `a53b9ed89a6689adfb8068fda15b12bc8e208483d4f0c2d91d84cf42ca4c4a18`). Neither correction requires collecting it again:
+- **P1.** R1's summary has three windows in all: the start and end excerpts, which lie within one 2 s range each (0–0.213 s and 15.552–15.800 s) for every stream and kind, and one anomaly window on the video's decoded frames. Each window holds at most 11 records. That is within the recording-level budget. Revision 3 would additionally show the audio streams and packets inside the anomaly window; those records are not needed for any conclusion in section 9.
+- **P2.** R1 had no native section, so no native comparison was made or presented.
+
 ## 8. R1 procedure (owner, local machine)
+
+R1 was collected with this procedure and probe revision 2 (section 9). The block below now gives revision 3, for R2, R3 or a repeat.
 
 This runs entirely on the owner's computer. The recording is only read, nothing is written next to it, and the probe prints only allowlisted values.
 
@@ -319,7 +344,7 @@ This runs entirely on the owner's computer. The recording is only read, nothing 
 & {
   $ErrorActionPreference = 'Stop'
   $Refs = @('origin/main', 'origin/claude/elegant-gates-f2gkzk')
-  $ProbeSha256 = 'a53b9ed89a6689adfb8068fda15b12bc8e208483d4f0c2d91d84cf42ca4c4a18'
+  $ProbeSha256 = '83ad5ee8579e6c62339f82e280c6333b0a3cc3f2a0148a38e3dac60df8214d6e'
   if (-not (Test-Path 'calculogic_medialab') -or -not (Test-Path '.gitignore')) { throw 'Run this from the root of the Media Lab checkout.' }
   foreach ($Tool in 'git', 'python', 'ffprobe') { if (-not (Get-Command $Tool -ErrorAction SilentlyContinue)) { throw "$Tool was not found on the PATH." } }
   git fetch --quiet origin
@@ -388,34 +413,137 @@ On macOS or Linux, the same steps apply by hand: save Appendix A as `work/s6prob
 - **R2 (a long recording):** run the block again after moving `work\r1-summary.json` away, or run `python work\s6probe.py --native --output work\r2-summary.json "<recording>"`. It takes roughly as long as decoding the recording.
 - **R3 (OBS's MP4 remux of R1):** in OBS, File → Remux Recordings, with the target set inside `work\`, not next to the original. Then run the probe on the remuxed file with `--output work\r3-summary.json`. `MP4Box` (GPAC) gives the native section; pass `--mp4box <path>` if it is not on the PATH.
 
-## 9. Decision-input summary (preliminary: synthetic evidence only)
+## 9. R1: an OBS recording (owner, Windows)
 
-Recommendations are labeled as such. All of them wait for R1, and none is a decision.
+### 9.1 Provenance and scope
 
-| Deferred decision | Synthetic evidence so far | Preliminary recommendation |
+- **Collection.** The owner recorded with OBS on Windows and ran the section 8 block with probe revision 2 (SHA-256 `a53b9ed89a6689adfb8068fda15b12bc8e208483d4f0c2d91d84cf42ca4c4a18`, from commit `5919740`). The probe reported Windows 11, Python 3.13.13 and ffprobe 9.1. No native reader was available, so the native section reads `"available": false`.
+- **Completeness evidence.** Both ffprobe passes exited with status 0 and wrote no standard-error lines: no error was reported. That is not proof that decoding was complete.
+- **Privacy.** The summary holds only allowlisted values. The block's own check, and a separate check by the reviewer, found no file, folder or user names in it. The summary file is not committed; its values are recorded below.
+- **Duration exception.** R1 is 15.817 s long. The procedure asked for 30–60 s. The owner decided:
+
+  > I accept the existing 15.817-second OBS recording as satisfying R1 for issue #27. This is a specific exception to the original 30–60-second duration criterion, not a general change to the investigation requirements. Preserve the observed limitations and do not treat this recording as evidence of long-session behavior. R2 and R3 remain optional. All other approved scope boundaries and deferred decisions remain unchanged.
+
+  R1 is therefore one short recording. Nothing below describes long sessions, other OBS settings or other machines.
+- **Tool difference.** The synthetic fixtures were probed with ffprobe 6.1.1 on FFmpeg-muxed files. R1 was probed with ffprobe 9.1 on an OBS-muxed file. Where R1 differs from F1–F5, this record does not attribute the difference to the muxer or to the ffprobe version.
+
+**OBS context** (allowlisted settings, from the owner's settings screens):
+
+| Setting | Value |
+|---|---|
+| OBS version | 33.0.3 (64-bit) |
+| Container | Matroska (`.mkv`), Advanced output mode, Standard recording |
+| Video encoder | "Use stream encoder". The streaming encoder was not shown, so the encoder name is **not provided** |
+| Rate-control mode | not provided |
+| Keyframe interval | not provided |
+| Nominal frame rate | 60 (common FPS value) |
+| Audio encoder | FFmpeg AAC |
+| Audio sample rate | 48 kHz |
+| Audio bitrate | 160 per track |
+| Enabled audio tracks | 3 (tracks 1–3) |
+| Constant- or variable-frame-rate option | none shown in the settings provided; not established |
+
+The screens also showed values that are not on the allowlist. They are not recorded here.
+
+### 9.2 Q1: reported values
+
+| Stream | `time_base` | `start_time` (`start_pts`) | `duration`, `nb_frames` | `DURATION` tag | `initial_padding` | Title |
+|---|---|---|---|---|---|---|
+| 0 h264, `r_frame_rate` and `avg_frame_rate` 60/1 | 1/1000 | 0.000000 (0) | absent, absent | 00:00:15.817000000 | absent | absent |
+| 1, 2, 3 aac, 48000 Hz | 1/1000 | 0.021000 (21) | absent, absent | 00:00:15.786000000 | 1024 | present (not reported) |
+
+Format: `matroska,webm`, `start_time` 0.000000, `duration` 15.817000, 4 streams. The three audio streams reported identical values in every field of every section; the tables give them once.
+
+### 9.3 Measured packets and decoded frames
+
+| Quantity | Video (stream 0) | Each audio stream (1, 2, 3) |
 |---|---|---|
-| U2: source time origin | (a) keeps stored offsets and codec delay separately but needs native readers and differs after a remux. (b) keeps inter-stream offsets, but its zero lands on AAC priming. (c) loses inter-stream alignment. | Keep U2 open until R1. On this evidence (c) is unsuitable as the only convention. |
-| Duration source when stream `duration` is absent | In MKV, video and PCM `DURATION` tags are end timestamps, not lengths. AAC tags are unexplained. | Recommendation: no future fallback should treat a `DURATION` tag as a length. Whether measured terminal presentation time should be the source waits for R1. |
-| Frame timestamp tables versus a grid | Constant-rate fixtures are grid-compatible at 1 ms. A remux into a finer time base reports deviation without any cadence change (M3). | Wait for R1. If R1 is grid-compatible, a grid with a stated bound may suffice; a deviation needs its time-base history examined first. |
-| U8: stream roles | Track order was preserved through the FFmpeg remux (F3 → F6, verified by tone). The fixtures have no titles. | Wait for R1, which shows what OBS writes. |
-| Renderer eligibility | Every MKV fixture is rejected, by the start or the duration check. The MP4 remux is rejected by the start check. | No change. Any change is a separate slice after U2. |
+| Packets (measured, packet) | 946 | 739 |
+| Packet pts, first and last (ticks) | 0, 15800 | 0, 15744 |
+| Packet durations (ticks) | 17 (all 946) | 21 (738); packet 0 has no duration |
+| Skip-samples side data | none | packet 0 only: `skip_samples` 1024, `discard_padding` 0 |
+| Largest packet pts + duration | 15817/1000 | 3153/200 (15.765) |
+| Decoded frames (measured, decoded) | 946 | 738 |
+| First presentation | 0 | 21/1000 |
+| Terminal presentation (inferred: method) | 15817/1000 (last pts 15800 + frame duration 17) | 5912/375 ≈ 15.765333 (last pts 15744 + 1024/48000 s) |
+| Elapsed span | 15817/1000 | 47233/3000 ≈ 15.744333 |
+| Decoded pts deltas (ticks: count) | 17: 629, 16: 315, 67: 1 | 21: 491, 22: 246 |
+| Decoded samples | — | 755712 (= 738 × 1024; 15.744 s) |
+| Audio continuity breaks ≥ 1 tick | — | 0 of 737 tested boundaries |
+| `best_effort_timestamp` ≠ pts | 0 frames | 0 frames |
 
-**Preliminary follow-up candidates.** None is part of S6, each needs its own issue and approval, and the ranking is final only after R1.
-1. **Measured stream timing as provider observations.** Packet and frame first and terminal presentation times, codec delay and time-base history, recorded per stream by media inspection. Every remaining decision depends on these, and the probe shows they can be collected read only.
-2. **An origin mapping decision (U2),** informed by R1.
-3. **Eligibility for nonzero-start and tag-duration inputs,** only after 1 and 2.
+Observations and their tiers:
+- **Audio starts differ by coordinate system.** In the demuxer-exposed packets, every audio stream starts at 0, together with the video. In decoded presentation, audio starts at 0.021 s. The reported `start_time` is 0.021000 (measured and reported).
+- **Codec delay appears as skip-samples here, not as a negative timestamp.** The first audio packet carries `skip_samples` 1024 and `initial_padding` is 1024 (reported). One fewer frame is decoded than packets are demuxed, and the decoded sample count equals 739 × 1024 − 1024. The inference is that the decoder discards the first packet's 1024 samples, the codec delay, whole, so the first presented frame is the second packet. This is consistent with the side data; the per-packet decode was not observed, so it is inferred, not established. Per M5, the count difference alone is not evidence of anything.
+- **Contrast with F1** (inferred from both records; cause not attributed, see 9.1). In F1 the same AAC delay was exposed as a −0.021 s packet and stream start, with no skip-samples side data. In R1 it is exposed as a packet start of 0 plus skip-samples, and a positive reported `start_time`. The demuxer-exposed start of the same kind of content therefore depends on the muxer, the probe version or both.
+- **`DURATION` tags** (inferred from the tables above):
+  - Video: 15.817 equals the terminal presentation time. Video starts at 0, so it also equals the span. This matches the F1–F5 video result but cannot separate end time from length.
+  - Audio: 15.786 is 0.021 s more than the largest packet pts + duration (15.765) and 31/1500 s (≈ 0.020667) more than the decoded terminal time. In F1 and F3 the differences were 0.016 and 0.015667. The AAC tag relationship stays **not established**.
+  - The format `duration` 15.817 equals the largest stream tag, as in F1–F5.
+- **Audio streams.** The three audio streams are indistinguishable in every timing value. Their titles are present but not reported, so their roles are unknown.
 
-## 10. Open questions and unknowns
+### 9.4 Q2: decoded video against the 60 fps grid
 
-- What OBS writes: start offsets, codec delay, tags, track labels, frame timing and time base (R1).
-- The AAC `DURATION` tag relationship (section 3).
+| Tested rate | Time base | Outcome | Max deviation | Deviating frames (runs) | Histogram (ticks: frames) |
+|---|---|---|---|---|---|
+| 60/1 (both rates) | 1/1000 | grid deviation detected | 50 ticks | 1 (1 run, at n = 945) | 0: 315; (0, 1/2]: 630; [10, 100): 1; others 0 |
+
+- **Frames 0–944** are within 1/2 tick of the grid anchored at pts 0. Their deltas of 16 and 17 ticks are what a 60 fps cadence quantized to 1 ms gives. This is compatible with a constant cadence; it does not prove one.
+- **Frame 945, the last decoded frame,** has pts 15800 where the grid gives 15750: a deviation of +50 ticks. It follows the previous frame (pts 15733) by 67 ticks, about four nominal frame intervals. Its packet is the last packet (pts 15800, dts 15717).
+- **What this does not establish.** One deviation at the final frame does not show variable frame rate, dropped or missing frames, or an encoder or muxer cause. It shows only that the nominal rate does not map every frame of this recording to its pts, and that the exception is at the end of the recording. Whether this recurs, and where, needs more recordings (R2).
+- No timestamp was missing, duplicated or non-increasing.
+
+### 9.5 Q3, Q4: alignment and origin candidates
+
+| Stream | (a) native | Demuxer-exposed packets (not a) | Decoded presentation (not a) | (b) earliest presented sample = 0 | (c) per-stream origin |
+|---|---|---|---|---|---|
+| video | unknown (no native reader) | 0, 15817/1000 | 0, 15817/1000 | 0, 15817/1000 | 0, 15817/1000 |
+| aac ×3 | unknown (no native reader) | 0, 3153/200 (qualified: packet 0 has no duration) | 21/1000, 5912/375 | 21/1000, 5912/375 | 0, 47233/3000 |
+
+- **(b)** was computed without qualifiers. Its zero is the first video frame (offset 0), and it keeps the 21 ms by which the first presented audio sample follows the first video frame.
+- **(c)** removes that 21 ms.
+- **(a)** is unknown: R1 has no native timing. Whether OBS stores a codec delay in the track header, as FFmpeg's muxer did in F1, is not known for R1.
+- **The 21 ms depends on the coordinate system.** It exists between decoded presentation times; between packet times the streams start together.
+
+### 9.6 Q6: renderer eligibility (diagnostic)
+
+| Actual renderer result | Independently failing steps | Passing steps |
+|---|---|---|
+| `ValueError`: Bootstrap requires nominal 30 fps input | 3 (60 fps); 4 (audio streams 1–3: start 0.021); 5 (all four streams: no duration) | 1, 2, 6, 7 |
+
+The renderer fails fast, so only the rate failure appears in its actual result; steps 4 and 5 come from the independent evaluation.
+
+## 10. Decision-input summary (F1–F6 and R1)
+
+Recommendations are labeled as such. None is a decision, and every deferred decision stays with the owner. R1 is one short recording (section 9.1), so recommendations that depend on long-session or cross-setting behavior say so.
+
+| Deferred decision | Evidence | Recommendation (input only) |
+|---|---|---|
+| U2: source time origin | (a) keeps stored offsets and codec delay separately, but needs a native reader per container, differs after a remux (F6) and is unknown for R1. (b) keeps inter-stream offsets: +21 ms in F1, F3, F6 and R1, +250 ms in F4. Its zero lands on AAC priming in F1 but on the first video frame in R1. (c) loses inter-stream alignment in every case. The demuxer-exposed start of AAC differs between F1 (−21 ms, no side data) and R1 (0, with skip-samples). | Keep U2 open; it is a separate decision. On this evidence (c) is unsuitable as the only convention, and any convention defined on demuxer-exposed starts would depend on how the delay is exposed. Decoded presentation times, with the codec delay and its exposure recorded alongside, gave consistent inter-stream offsets in every case. |
+| Duration source when stream `duration` is absent | Stream `duration` is absent from every MKV stream, OBS included. Video and PCM `DURATION` tags equal the terminal presentation time (F3, F4 separate this from length). AAC tags match neither terminal time nor span, in F1, F3 and R1, by different amounts. | No future fallback should treat a `DURATION` tag as a length, and AAC tags should not be used at all until explained. Measured terminal presentation, with its method recorded, was available for every stream examined. |
+| Frame timestamp tables versus a grid | Constant-rate fixtures are grid-compatible at 1 ms. A remux into a finer time base reports deviation without any cadence change (M3). R1: 945 of 946 frames are grid-compatible; the final frame is 50 ms late. | A nominal-rate grid alone does not represent R1 exactly. Exact frame mapping needs measured timestamps, at least where they depart from the grid. Whether a grid with recorded exceptions suffices needs evidence from longer recordings (R2). |
+| U8: stream roles | Track order survived the FFmpeg remux (F3 → F6, verified by tone). R1 has three audio streams with titles present and identical timing. | Roles cannot be derived from timing. Any role rule needs track titles, OBS track configuration or owner input, which is a separate decision. |
+| Renderer eligibility | Every MKV fixture is rejected, by the start or the duration check. The MP4 remux is rejected by the start check. R1 is rejected by the rate check first, and would also fail the start and duration checks. | No change in S6. A real OBS recording fails three independent checks, so eligibility work only pays off after the origin, duration and rate questions above. It is a separate slice after U2. |
+
+**Follow-up candidates.** None is part of S6. Each needs its own issue and owner approval. Ranked by return on the remaining decisions:
+1. **Measured stream timing as provider observations.** Per stream: packet and decoded first and terminal times with their methods, codec delay and how it is exposed (negative pts, skip-samples, header), time base, grid outcome with exceptions, and the probe's tool versions as provenance. Every decision above depends on these values, and this investigation shows they can be collected read only.
+2. **An origin mapping decision (U2),** using 1.
+3. **Eligibility for real recordings** (rate, nonzero start, missing duration), only after 1 and 2.
+
+## 11. Open questions and unknowns
+
+- Long-session behavior of OBS recordings: whether grid exceptions recur during recording or only at its end (R2, optional).
+- Native timing of OBS recordings, including whether OBS stores a Matroska codec delay (R1 had no native reader).
+- The OBS video encoder, rate-control mode and keyframe interval used for R1 (not provided).
+- Whether the different exposure of AAC codec delay in F1 and R1 comes from the muxer or the ffprobe version.
+- The AAC `DURATION` tag relationship (sections 3 and 9.3).
 - Native first-sample times in MP4 (F6): sample tables were not read.
-- Whether OBS's own remux (R3) behaves like FFmpeg's `-c copy` remux (F6).
-- Python 3.10, Windows and macOS: not tested here. The probe uses only the standard library and was tested on Python 3.11, 3.12 and 3.13 on Linux. The PowerShell block was not run here; its extraction step was tested with the same Python script on Linux.
+- Whether OBS's own remux (R3, optional) behaves like FFmpeg's `-c copy` remux (F6).
+- Python 3.10 and macOS: not tested. The probe was tested on Python 3.11, 3.12 and 3.13 on Linux, and revision 2 ran on Windows 11 with Python 3.13.13 through the section 8 block. Revision 3's block was tested here with PowerShell 7.4 on Linux only.
 
 ## Appendix A: the probe (`s6probe.py`)
 
-The probe is documented here as a command, not added to the repository as a module. Section 8 saves it under the ignored `work/` folder and checks its SHA-256, which is `a53b9ed89a6689adfb8068fda15b12bc8e208483d4f0c2d91d84cf42ca4c4a18` for the text between the fences below (UTF-8, LF line endings, ending with one newline).
+The probe is documented here as a command, not added to the repository as a module. Section 8 saves it under the ignored `work/` folder and checks its SHA-256, which is `83ad5ee8579e6c62339f82e280c6333b0a3cc3f2a0148a38e3dac60df8214d6e` for the text between the fences below (UTF-8, LF line endings, ending with one newline).
 
 ```python
 """S6 timeline evidence probe (issue #27). Read only: runs ffprobe (and, with --native, mkvinfo or MP4Box)
@@ -438,16 +566,21 @@ import threading
 from fractions import Fraction
 from pathlib import Path
 
-# Reporting caps (issue #27): at most 5 windows per stream and record kind (start, end and at most 3 anomaly
-# windows), each at most SPAN seconds of pts and at most 120 records; at most EXAMPLES examples per anomaly
-# kind; TOP distinct values plus one remainder entry per distribution.
-EXCERPT = 10          # records in the start and in the end window (at most 120)
-AROUND = 5            # records before and after an anomaly
-SPAN = Fraction(2)    # largest pts span of any window, in seconds
+
+# Reporting caps (issue #27). The window budget belongs to the recording: at most MAX_WINDOWS windows in
+# all (the start, the end and at most MAX_WINDOWS - 2 anomaly windows), shared by every stream and both
+# record kinds. Each window is a pts range of at most SPAN seconds; within it each stream and record kind
+# shows at most EXCERPT (start and end) or 2 * AROUND + 1 (anomaly) records, well under the approved 120.
+# At most EXAMPLES examples per anomaly kind; TOP distinct values plus one remainder entry per distribution.
+MAX_WINDOWS = 5
+EXCERPT = 10
+AROUND = 5
+SPAN = Fraction(2)    # seconds
+HOLD = 512            # records kept per stream and window while capturing; reaching it is reported
 EXAMPLES = 3
 TOP = 10
-CAPS = {'windows_per_stream_and_kind': 2 + EXAMPLES, 'window_span_s': str(SPAN),
-        'excerpt_records': EXCERPT, 'anomaly_window_records': 2 * AROUND + 1,
+CAPS = {'windows_per_recording': MAX_WINDOWS, 'anomaly_windows_per_recording': MAX_WINDOWS - 2,
+        'window_span_s': str(SPAN), 'records_per_stream_kind_and_window': {'start_or_end': EXCERPT, 'anomaly': 2 * AROUND + 1},
         'examples_per_anomaly_kind': EXAMPLES, 'distinct_values_listed': TOP}
 
 # ----- value validation (the allowlist is enforced on values, not only on field names) -----
@@ -576,41 +709,107 @@ def os_name():
     return platform.system() + (f' {release}' if re.fullmatch(r'[0-9]{1,3}', release) else '')
 
 
-# ----- bounded windows -----
-class Window:
-    """The first and the last records of one kind for one stream. Each window holds at most EXCERPT records
-    and at most SPAN seconds of pts. Records without a pts (or without a usable time base) cannot be placed
-    in time; they are counted, not shown."""
-    def __init__(self, tb):
-        self.tb, self.head, self.tail, self.count, self.unplaced, self.head_open = tb, [], collections.deque(maxlen=EXCERPT), 0, 0, True
 
-    def add(self, pts, record):
-        self.count += 1
-        if pts is None or self.tb is None:
-            self.unplaced += 1
+# ----- recording-level windows -----
+class WindowBudget:
+    """Grants anomaly windows for the whole recording, first come first served, until MAX_WINDOWS - 2 are
+    granted. A window is centred on the anomaly's presentation time; centres closer than SPAN to a granted
+    one are declined so that anomaly windows never overlap. Declined anomalies are counted, not shown."""
+    def __init__(self):
+        self.granted, self.declined = [], 0
+
+    def request(self, t, kind, stream, position):
+        if len(self.granted) < MAX_WINDOWS - 2 and all(abs(t - a['t']) > SPAN for a in self.granted):
+            self.granted.append({'t': t, 'kind': kind, 'stream': stream, 'position': position})
+        else:
+            self.declined += 1
+
+
+class Capture:
+    """Records of one kind (packets or decoded frames) for every stream, kept only as far as the
+    recording-level windows can need them:
+    - head: records within SPAN of the stream's first placed record (the start window lies inside this);
+    - recent: records within 2 * SPAN of the stream's latest pts (the end window, and the part of an anomaly
+      window that precedes the moment it is granted, lie inside this);
+    - one list per granted anomaly window, filled from recent when granted and then as records arrive.
+    Each list holds at most HOLD records. Records without a pts or a usable time base are counted only."""
+    def __init__(self, tbs, budget):
+        self.tbs, self.budget = tbs, budget
+        self.head = {i: [] for i in tbs}; self.recent = {i: collections.deque() for i in tbs}
+        self.first, self.lowest, self.latest = {}, {}, {}
+        self.anomaly, self.capped = [], collections.Counter()
+        self.records, self.unplaced = collections.Counter(), collections.Counter()
+
+    def sync(self):
+        while len(self.anomaly) < len(self.budget.granted):
+            t = self.budget.granted[len(self.anomaly)]['t']
+            self.anomaly.append({i: [(u, r) for u, r in self.recent[i] if abs(u - t) <= SPAN / 2] for i in self.tbs})
+
+    def add(self, i, pts, record):
+        self.sync()
+        self.records[i] += 1
+        tb = self.tbs.get(i)
+        if pts is None or tb is None:
+            self.unplaced[i] += 1
             return
-        if self.head_open:
-            values = [p for p, _ in self.head] + [pts]
-            if len(self.head) < EXCERPT and (max(values) - min(values)) * self.tb <= SPAN:
-                self.head.append((pts, record))
-                return
-            self.head_open = False
-        self.tail.append((pts, record))
+        t = pts * tb
+        first = self.first.setdefault(i, t)
+        self.lowest[i] = min(self.lowest.get(i, t), t)
+        self.latest[i] = max(self.latest.get(i, t), t)
+        if t <= first + SPAN:
+            self.keep(self.head[i], (t, record), ('head', i))
+        recent = self.recent[i]
+        recent.append((t, record))
+        while recent and (recent[0][0] < self.latest[i] - 2 * SPAN or len(recent) > 2 * HOLD):
+            recent.popleft()
+        for k, a in enumerate(self.budget.granted[:len(self.anomaly)]):
+            if abs(t - a['t']) <= SPAN / 2:
+                self.keep(self.anomaly[k][i], (t, record), (k, i))
 
-    def report(self):
-        tail = []
-        for pts, record in reversed(self.tail):
-            values = [p for p, _ in tail] + [pts]
-            if (max(values) - min(values)) * self.tb > SPAN:
-                break
-            tail.insert(0, (pts, record))
-        return {'start': [r for _, r in self.head], 'end': [r for _, r in tail], 'records': self.count,
-                'records_without_pts_not_shown': self.unplaced}
+    def keep(self, target, item, key):
+        if len(target) < HOLD:
+            target.append(item)
+        else:
+            self.capped[key] += 1
 
 
-def around(center_pts, items, tb):
-    """Anomaly window records within SPAN/2 of the anomaly's pts; records without pts are not shown."""
-    return [r for p, r in items if p is not None and abs(p - center_pts) * tb <= SPAN / 2]
+def window_records(items, lo, hi, take):
+    """Records with lo <= t <= hi in presentation order, cut to `take` (a slice) and summarized."""
+    inside = sorted((x for x in items if lo <= x[0] <= hi), key=lambda x: x[0])
+    return {'records': [r for _, r in inside[take]], 'records_in_range': len(inside)}
+
+
+def recording_windows(budget, captures):
+    """The recording-level windows: start, end and the granted anomaly windows, each with per-stream excerpts
+    for each record kind. The recording's start and end are the lowest and the latest placed pts of any
+    stream and kind."""
+    lows = [t for c in captures.values() for t in c.lowest.values()]
+    highs = [t for c in captures.values() for t in c.latest.values()]
+    if not lows:
+        return {'windows': [], 'reason': 'no record could be placed in time'}
+    t0, te = min(lows), max(highs)
+    specs = [('start', t0, min(t0 + SPAN, te), lambda c, i: c.head[i], slice(0, EXCERPT), 'head'),
+             ('end', max(te - SPAN, t0), te, lambda c, i: c.recent[i], slice(-EXCERPT, None), None)]
+    windows = []
+    for kind, lo, hi, source, take, key in specs:
+        windows.append({'window': kind, 'range_s': [q(lo), q(hi)], 'streams': {
+            i: {name: {**window_records(source(c, i), lo, hi, take), 'capture_limit_reached': bool(key and c.capped[(key, i)])}
+                for name, c in captures.items()} for i in next(iter(captures.values())).tbs}})
+    for k, a in enumerate(budget.granted):
+        lo, hi, streams = a['t'] - SPAN / 2, a['t'] + SPAN / 2, {}
+        for i in next(iter(captures.values())).tbs:
+            streams[i] = {}
+            for name, c in captures.items():
+                items = c.anomaly[k][i] if k < len(c.anomaly) else []
+                before = window_records([x for x in items if x[0] <= a['t']], lo, hi, slice(-(AROUND + 1), None))
+                after = window_records([x for x in items if x[0] > a['t']], lo, hi, slice(0, AROUND))
+                streams[i][name] = {'records': before['records'] + after['records'],
+                                    'records_in_range': before['records_in_range'] + after['records_in_range'],
+                                    'capture_limit_reached': bool(c.capped[(k, i)])}
+        windows.append({'window': 'anomaly', 'anomaly': a['kind'], 'stream': a['stream'], 'position': a['position'],
+                        'at_s': q(a['t']), 'range_s': [q(lo), q(hi)], 'streams': streams})
+    return {'windows': windows, 'anomalies_without_window': budget.declined,
+            'records_without_pts_or_time_base_not_shown': {name: dict(c.unplaced) for name, c in captures.items()}}
 
 
 # ----- streams, packets and decoded frames -----
@@ -643,10 +842,15 @@ def probe_streams(path):
                                       'duration': number(fmt.get('duration')), 'nb_streams': number(fmt.get('nb_streams'))}
 
 
-def packets(path, streams):
+
+def packets(path, streams, budget, matroska_blocks):
+    """The packet pass. It also compares native Matroska block timestamps with packet pts by position, for
+    every stream that has a track n + 1; whether a comparison may be presented is decided later (native)."""
     out = {s['index']: {'tb': s['tb'], 'count': 0, 'missing_pts': 0, 'missing_duration': 0, 'first_pts': None,
                         'min_pts': None, 'max_pts': None, 'max_end': None, 'durations': collections.Counter(),
-                        'skip_side_data': 0, 'skip_examples': [], 'window': Window(s['tb'])} for s in streams}
+                        'skip_side_data': 0, 'skip_examples': []} for s in streams}
+    capture = Capture({s['index']: s['tb'] for s in streams}, budget)
+    native_diffs = collections.defaultdict(collections.Counter)
     records = Records(['ffprobe', '-v', 'error', '-show_entries',
                        'packet=stream_index,pts,dts,duration:packet_side_data', '-of', 'compact=p=0', str(path)])
     for r in records:
@@ -654,14 +858,20 @@ def packets(path, streams):
         st = out.get(int(index)) if index is not None else None
         if st is None:
             continue
+        i = int(index)
+        position = st['count']
         st['count'] += 1
         pts, dur = rational(r.get('pts')), rational(r.get('duration'))
-        st['window'].add(pts, {'pts': number(r.get('pts')), 'dts': number(r.get('dts')), 'duration': number(r.get('duration'))})
+        capture.add(i, pts, {'pts': number(r.get('pts')), 'dts': number(r.get('dts')), 'duration': number(r.get('duration'))})
+        if matroska_blocks is not None:
+            blocks = matroska_blocks.get(i + 1, [])
+            native_diffs[i]['no native block' if position >= len(blocks) else 'no packet pts' if pts is None or not st['tb']
+                            else blocks[position] - pts * st['tb']] += 1
         skip = {k.split(':')[-1]: number(v) for k, v in r.items() if k.endswith(('skip_samples', 'discard_padding'))}
         if skip:
             st['skip_side_data'] += 1
             if len(st['skip_examples']) < EXAMPLES:
-                st['skip_examples'].append({'packet': st['count'] - 1, **skip})
+                st['skip_examples'].append({'packet': position, **skip})
         if dur is None:
             st['missing_duration'] += 1
         else:
@@ -687,26 +897,23 @@ def packets(path, streams):
                      'max_pts_plus_duration': q(st['max_end']), 'min_pts_s': q(seconds(st['min_pts'])),
                      'max_pts_plus_duration_s': q(seconds(st['max_end'])), 'qualifiers': qualifiers,
                      'duration_distribution': distribution(st['durations']),
-                     'skip_or_padding_side_data_packets': st['skip_side_data'], 'skip_examples': st['skip_examples'],
-                     'excerpt': st['window'].report()}
-    return report, records.diagnostics()
+                     'skip_or_padding_side_data_packets': st['skip_side_data'], 'skip_examples': st['skip_examples']}
+    return report, records, capture, native_diffs
 
 
 class GridTest:
-    """Q2 for one video stream and one tested rate, streaming over decoded frames in output order."""
-    def __init__(self, rate, time_base, windows):
-        self.rate, self.tb, self.windows = rate, time_base, windows
+    """Q2 for one video stream and one tested rate, streaming over decoded frames in output order. When it
+    is the stream's first tested rate, deviation run starts and non-increasing timestamps request
+    recording-level anomaly windows."""
+    def __init__(self, rate, time_base, stream, budget):
+        self.rate, self.tb, self.stream, self.budget = rate, time_base, stream, budget
         self.testable = bool(rate and time_base)
         self.n = 0; self.anchor = None; self.prev = None; self.missing = 0
         self.exact = True; self.max_dev = None; self.deviating = 0; self.first_dev = None
         self.histogram = collections.Counter(); self.dups = 0; self.nonincreasing = 0
         self.examples = {'deviation run start': [], 'non-increasing timestamp': []}; self.runs = 0; self.in_run = False
-        self.before = collections.deque(maxlen=AROUND); self.open = []; self.captured = []
 
-    def add(self, pts, record):
-        for w in self.open:
-            w['after'].append((pts, record))
-        self.open = [w for w in self.open if len(w['after']) < AROUND]
+    def add(self, pts):
         anomaly = None
         if pts is None:
             self.missing += 1
@@ -734,11 +941,8 @@ class GridTest:
                     self.examples['non-increasing timestamp'].append({'n': self.n, 'pts': q(pts), 'previous_pts': q(self.prev)})
                 anomaly = anomaly or 'non-increasing timestamp'
             self.prev = pts
-        if (anomaly and self.windows and self.tb and len(self.captured) < EXAMPLES
-                and (not self.captured or self.n - self.captured[-1]['at'] > AROUND)):
-            w = {'at': self.n, 'kind': anomaly, 'pts': pts, 'before': list(self.before), 'record': record, 'after': []}
-            self.captured.append(w); self.open.append(w)
-        self.before.append((pts, record))
+        if anomaly and self.budget and self.tb:
+            self.budget.request(pts * self.tb, anomaly, self.stream, self.n)
         self.n += 1
 
     def outcome(self, probe_clean):
@@ -762,35 +966,31 @@ class GridTest:
         else:
             result = 'grid-compatible within the quantization bound'
         measured = lambda v: v if self.testable else None  # None: not measurable, distinct from a measured 0
-        windows = []
-        for w in self.captured:
-            records = around(w['pts'], w['before'] + [(w['pts'], w['record'])] + w['after'], self.tb)
-            windows.append({'at': w['at'], 'kind': w['kind'], 'records': records,
-                            'covered_pts': [records[0]['pts'], records[-1]['pts']] if records else None})
         return {'tested_rate': q(self.rate), 'time_base': q(self.tb), 'anchor_pts': q(self.anchor),
                 'bound_ticks': '1 (exclusive)', 'outcome': result, 'indeterminate_reasons': reasons,
                 'decoded_frames': self.n, 'max_abs_deviation_ticks': q(self.max_dev),
                 'deviation_histogram_ticks': {name: self.histogram[name] for name, _ in HISTOGRAM} if self.testable else None,
                 'deviating_frames': measured(self.deviating), 'deviation_runs': measured(self.runs),
                 'first_deviating_position': self.first_dev, 'duplicate_timestamps': self.dups,
-                'non_increasing_timestamps': self.nonincreasing, 'examples': self.examples, 'anomaly_windows': windows}
+                'non_increasing_timestamps': self.nonincreasing, 'examples': self.examples}
 
 
-def frames(path, streams, packet_report):
+def frames(path, streams, budget):
     state = {}
     for s in streams:
         st = {'type': s['codec_type'], 'tb': s['tb'], 'sr': s['sr'], 'count': 0, 'missing_pts': 0, 'be_differs': 0,
               'min_pts': None, 'last': None, 'max_pts_frame': None, 'deltas': collections.Counter(),
               'durations': collections.Counter(), 'samples': None, 'continuity_tested': 0, 'continuity_breaks': 0,
-              'continuity_examples': [], 'window': Window(s['tb']), 'grids': []}
+              'continuity_examples': [], 'grids': []}
         if s['codec_type'] == 'video' and not s['attached_pic']:
             rates = []
             for key in ('r_frame_rate', 'avg_frame_rate'):
                 r = s[key] if s[key] and s[key] > 0 else None
                 if r is None or r not in [x for _, x in rates]:
                     rates.append((key, r))
-            st['grids'] = [(key, GridTest(r, s['tb'], windows=(k == 0))) for k, (key, r) in enumerate(rates)]
+            st['grids'] = [(key, GridTest(r, s['tb'], s['index'], budget if k == 0 else None)) for k, (key, r) in enumerate(rates)]
         state[s['index']] = st
+    capture = Capture({s['index']: s['tb'] for s in streams}, budget)
     records = Records(['ffprobe', '-v', 'error', '-show_entries',
                        'frame=stream_index,pts,best_effort_timestamp,duration,nb_samples', '-of', 'compact=p=0', str(path)])
     for r in records:
@@ -798,38 +998,40 @@ def frames(path, streams, packet_report):
         st = state.get(int(index)) if index is not None else None
         if st is None:
             continue
+        i = int(index)
         st['count'] += 1
         pts, dur, ns = rational(r.get('pts')), rational(r.get('duration')), rational(r.get('nb_samples'))
         rec = {'pts': number(r.get('pts')), 'best_effort_timestamp': number(r.get('best_effort_timestamp')),
                'duration': number(r.get('duration'))}
         if st['type'] == 'audio':
             rec['nb_samples'] = number(r.get('nb_samples'))
-        st['window'].add(pts, rec)
         for _, g in st['grids']:
-            g.add(pts, rec)
+            g.add(pts)
         if r.get('best_effort_timestamp') != r.get('pts'):
             st['be_differs'] += 1
         if dur is not None:
             st['durations'][dur] += 1
         if ns is not None:
             st['samples'] = ns if st['samples'] is None else st['samples'] + ns
-        if pts is None:
+        if pts is not None:
+            if st['last'] is not None:
+                lp, lns = st['last']
+                st['deltas'][pts - lp] += 1
+                if st['type'] == 'audio' and lns and st['sr'] and st['tb']:
+                    st['continuity_tested'] += 1
+                    gap = pts - (lp + lns / st['sr'] / st['tb'])
+                    if abs(gap) >= 1:
+                        st['continuity_breaks'] += 1
+                        if len(st['continuity_examples']) < EXAMPLES:
+                            st['continuity_examples'].append({'frame': st['count'] - 1, 'pts': q(pts), 'gap_ticks': q(gap)})
+                        budget.request(pts * st['tb'], 'audio continuity break', i, st['count'] - 1)
+            st['last'] = (pts, ns)
+            st['min_pts'] = pts if st['min_pts'] is None else min(st['min_pts'], pts)
+            if st['max_pts_frame'] is None or pts >= st['max_pts_frame'][0]:
+                st['max_pts_frame'] = (pts, dur, ns)
+        else:
             st['missing_pts'] += 1
-            continue
-        if st['last'] is not None:
-            lp, lns = st['last']
-            st['deltas'][pts - lp] += 1
-            if st['type'] == 'audio' and lns and st['sr'] and st['tb']:
-                st['continuity_tested'] += 1
-                gap = pts - (lp + lns / st['sr'] / st['tb'])
-                if abs(gap) >= 1:
-                    st['continuity_breaks'] += 1
-                    if len(st['continuity_examples']) < EXAMPLES:
-                        st['continuity_examples'].append({'frame': st['count'] - 1, 'pts': q(pts), 'gap_ticks': q(gap)})
-        st['last'] = (pts, ns)
-        st['min_pts'] = pts if st['min_pts'] is None else min(st['min_pts'], pts)
-        if st['max_pts_frame'] is None or pts >= st['max_pts_frame'][0]:
-            st['max_pts_frame'] = (pts, dur, ns)
+        capture.add(i, pts, rec)  # after the checks above, so a window granted for this frame includes it
     report = {}
     for i, st in state.items():
         tb, first = st['tb'], st['min_pts']
@@ -845,13 +1047,11 @@ def frames(path, streams, packet_report):
         qualifiers += [f'{st["missing_pts"]} frames without pts'] if st['missing_pts'] else []
         qualifiers += [] if records.clean() else ['the decoding probe reported errors (not attributed to a stream)']
         qualifiers += [] if tb else ['no usable time base']
-        entry = {'decoded_frames': st['count'], 'packets_demuxed': packet_report[i]['count'],
-                 'missing_pts': st['missing_pts'], 'best_effort_differs_from_pts': st['be_differs'],
+        entry = {'decoded_frames': st['count'], 'missing_pts': st['missing_pts'], 'best_effort_differs_from_pts': st['be_differs'],
                  'first_presentation_s': q(first_s), 'terminal_presentation_s': q(terminal), 'terminal_method': method,
                  'elapsed_span_s': q(terminal - first_s if terminal is not None and first_s is not None else None),
                  'coverage_qualifiers': qualifiers,
-                 'pts_delta_ticks': distribution(st['deltas']), 'frame_duration_ticks': distribution(st['durations']),
-                 'excerpt': st['window'].report()}
+                 'pts_delta_ticks': distribution(st['deltas']), 'frame_duration_ticks': distribution(st['durations'])}
         if st['type'] == 'audio':
             testable = st['continuity_tested'] > 0
             entry.update({'decoded_samples': q(st['samples']), 'sample_rate': q(st['sr']),
@@ -861,7 +1061,7 @@ def frames(path, streams, packet_report):
         if st['grids']:
             entry['q2'] = {key: g.outcome(records.clean()) for key, g in st['grids']}
         report[i] = entry
-    return report, records.diagnostics()
+    return report, records, capture
 
 
 # ----- container-native timing -----
@@ -873,9 +1073,9 @@ MATROSKA_CODECS = {'h264': 'V_MPEG4/ISO/AVC', 'hevc': 'V_MPEGH/ISO/HEVC', 'av1':
 MATROSKA_TYPES = {'video': 'video', 'audio': 'audio', 'subtitles': 'subtitle'}
 
 
-def native_matroska(path, tool, streams, packet_report):
-    if not tool:
-        return {'available': False}
+def read_matroska(path, tool):
+    """Track headers and block timestamps from mkvinfo. Standard error is discarded unread; the exit status
+    is kept, because a failed or interrupted run can leave the block lists incomplete."""
     tracks, scale, current, blocks = {}, None, None, collections.defaultdict(list)
     proc = subprocess.Popen([tool, '-v', '-v', str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True, encoding='utf-8', errors='replace')
@@ -905,12 +1105,19 @@ def native_matroska(path, tool, streams, packet_report):
                 t['min_block_s'] = ts if t['min_block_s'] is None else min(t['min_block_s'], ts)
                 t['max_block_s'] = ts if t['max_block_s'] is None else max(t['max_block_s'], ts)
     proc.wait()
+    return {'tool': tool, 'exit_status': proc.returncode, 'scale': scale, 'tracks': tracks, 'blocks': blocks}
+
+
+def native_matroska(native, streams, packet_report, packet_records, diffs):
+    """Present the conditional native comparison only when the native read succeeded, every association
+    check holds, and say how complete the packet pass that supplied the packet side was."""
     by_index = {s['index']: s for s in streams}
-    # The track-to-stream association (track n is stream n - 1) and the in-order block-to-packet correspondence
-    # are assumptions. Corroborations are reported, and the comparison is made only when all of them hold;
-    # even then the comparison stays conditional on both assumptions.
-    corroborated = {}
-    for n, t in tracks.items():
+    native_ok = native['exit_status'] == 0 and bool(native['tracks'])
+    packet_note = ('the packet pass exited with status 0 and reported no errors; that is not proof of complete coverage'
+                   if packet_records.clean() else
+                   'qualified: the packet pass reported errors, so packets may be missing and positions misaligned')
+    tracks = {}
+    for n, t in native['tracks'].items():
         s = by_index.get(n - 1)
         expected = MATROSKA_CODECS.get(s['codec_name']) if s else None
         checks = {
@@ -919,38 +1126,31 @@ def native_matroska(path, tool, streams, packet_report):
             'codec_matches': None if s is None or expected is None else (t['codec_id'] or '').startswith(expected),
             'block_count_equals_packet_count': bool(s) and t['blocks'] == packet_report[n - 1]['count'],
             'every_block_holds_one_frame': t['multi_frame_blocks'] == 0}
-        t['association_checks'] = {k: ('not corroborated (codec not in the probe table)' if v is None else v)
-                                   for k, v in checks.items()}
-        corroborated[n] = all(v is True for v in checks.values())
-    tbs = {s['index']: s['tb'] for s in streams}
-    positions, diffs = collections.Counter(), collections.defaultdict(collections.Counter)
-    if any(corroborated.values()):
-        records = Records(['ffprobe', '-v', 'error', '-show_entries', 'packet=stream_index,pts', '-of', 'compact=p=0', str(path)])
-        for r in records:
-            index = rational(r.get('stream_index'))
-            if index is None or not corroborated.get(int(index) + 1):
-                continue
-            i = int(index); pts = rational(r.get('pts')); seq = blocks[i + 1]
-            k = positions[i]; positions[i] += 1
-            diffs[i + 1]['no native block' if k >= len(seq) else 'no packet pts' if pts is None or not tbs.get(i)
-                         else seq[k] - pts * tbs[i]] += 1
-    for n, t in tracks.items():
-        if corroborated[n]:
-            t['native_minus_demuxed_s'] = distribution(collections.Counter({str(k): v for k, v in diffs[n].items()}))
-            t['comparison_basis'] = ('conditional: assumes track n is stream n - 1 and that blocks and packets '
-                                     'correspond in order; the checks above are consistent with this, not proof of it')
+        entry = {k: q(v) if isinstance(v, Fraction) else v for k, v in t.items()}
+        entry['association_checks'] = {k: ('not corroborated (codec not in the probe table)' if v is None else v)
+                                       for k, v in checks.items()}
+        if not native_ok:
+            entry['native_minus_demuxed_s'] = None
+            entry['comparison_basis'] = f'not compared: the native read exited with status {native["exit_status"]}, so its block list may be incomplete'
+        elif not all(v is True for v in checks.values()):
+            entry['native_minus_demuxed_s'] = None
+            entry['comparison_basis'] = 'not compared: an association check did not hold'
         else:
-            t['native_minus_demuxed_s'] = None
-            t['comparison_basis'] = 'not compared: an association check did not hold'
-    return {'available': True, 'tool_version': tool_version([tool, '--version']), 'exit_status': proc.returncode,
-            'timestamp_scale_ns': scale,
+            entry['native_minus_demuxed_s'] = distribution(collections.Counter({str(k): v for k, v in diffs[n - 1].items()}))
+            entry['comparison_basis'] = ('conditional: assumes track n is stream n - 1 and that blocks and packets '
+                                         'correspond in order; the checks above are consistent with this, not proof of it')
+            entry['packet_side_completeness'] = packet_note
+        tracks[n] = entry
+    return {'available': True, 'reader': 'mkvinfo', 'tool_version': tool_version([native['tool'], '--version']),
+            'exit_status': native['exit_status'],
+            'read_completeness': ('exit status 0: no error reported; not proof that every block was listed' if native_ok
+                                  else 'incomplete or failed: no comparison is presented'),
+            'packet_pass': packet_records.diagnostics(), 'timestamp_scale_ns': native['scale'],
             'track_to_stream_association': 'assumed, not established: Matroska track number n is ffprobe stream index n - 1',
-            'tracks': {n: {k: q(v) if isinstance(v, Fraction) else v for k, v in t.items()} for n, t in tracks.items()}}
+            'tracks': tracks}
 
 
 def native_mp4(path, tool):
-    if not tool:
-        return {'available': False}
     done = subprocess.run([tool, '-std', '-diso', str(path)], capture_output=True, text=True, encoding='utf-8', errors='replace')
     xml, tracks, movie_scale = done.stdout, [], None
     if m := re.search(r'<MovieHeaderBox[^>]*TimeScale="(\d+)"', xml):
@@ -961,9 +1161,14 @@ def native_mp4(path, tool):
         mdhd = re.search(r'<MediaHeaderBox[^>]*TimeScale="(\d+)" Duration="(\d+)"', trak)
         tracks.append({'media_timescale': int(mdhd[1]) if mdhd else None, 'media_duration': int(mdhd[2]) if mdhd else None,
                        'edit_list': edits})
-    return {'available': True, 'tool_version': tool_version([tool, '-version']), 'exit_status': done.returncode,
+    ok = done.returncode == 0
+    return {'available': True, 'reader': 'MP4Box', 'tool_version': tool_version([tool, '-version']),
+            'exit_status': done.returncode,
+            'read_completeness': ('exit status 0: no error reported; sample tables are not read' if ok
+                                  else 'incomplete or failed: track values are withheld'),
             'movie_timescale': movie_scale,
-            'track_to_stream_association': 'assumed, not established: MP4 track order is ffprobe stream order', 'tracks': tracks}
+            'track_to_stream_association': 'assumed, not established: MP4 track order is ffprobe stream order',
+            'tracks': tracks if ok else [], 'tracks_withheld_reason': None if ok else 'the native read failed'}
 
 
 # ----- origin candidates -----
@@ -1053,6 +1258,7 @@ def eligibility(path, metadata):
             'independent_conditions': steps}
 
 
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--native', action='store_true', help='also read container-native timing (mkvinfo or MP4Box)')
@@ -1065,27 +1271,43 @@ def main():
         parser.error('the output file already exists; choose a new name')
     path = Path(args.media)
     metadata, streams, reported_streams, fmt = probe_streams(path)
-    packet_report, packet_probe = packets(path, streams)
-    frame_report, frame_probe = frames(path, streams, packet_report)
-    native = {'requested': False}
+    container = fmt['format_name'] or ''
+    native, matroska = {'available': False, 'reason': 'not requested (--native)'}, None
     if args.native:
-        name = fmt['format_name'] or ''
-        if 'matroska' in name:
-            native = native_matroska(path, args.mkvinfo or shutil.which('mkvinfo'), streams, packet_report)
-        elif 'mp4' in name:
-            native = native_mp4(path, args.mp4box or shutil.which('MP4Box'))
+        if 'matroska' in container:
+            tool = args.mkvinfo or shutil.which('mkvinfo')
+            native = {'available': False, 'reason': 'mkvinfo not found'} if not tool else None
+            try:
+                matroska = read_matroska(path, tool) if tool else None
+            except OSError:
+                native = {'available': False, 'reason': 'mkvinfo could not be started'}
+        elif 'mp4' in container:
+            tool = args.mp4box or shutil.which('MP4Box')
+            try:
+                native = native_mp4(path, tool) if tool else {'available': False, 'reason': 'MP4Box not found'}
+            except OSError:
+                native = {'available': False, 'reason': 'MP4Box could not be started'}
         else:
-            native = {'available': False}
+            native = {'available': False, 'reason': 'no native reader for this container'}
+    budget = WindowBudget()
+    frame_report, frame_records, frame_capture = frames(path, streams, budget)
+    packet_report, packet_records, packet_capture, diffs = packets(
+        path, streams, budget, matroska['blocks'] if matroska else None)
+    for i, entry in frame_report.items():
+        entry['packets_demuxed'] = packet_report[i]['count']
+    if matroska:
+        native = native_matroska(matroska, streams, packet_report, packet_records, diffs)
     summary = {
         'probe': 's6probe (issue #27)', 'reporting_caps': CAPS,
         'environment': {'ffprobe_version': tool_version(['ffprobe', '-version']), 'os': os_name(),
                         'python': platform.python_version()},
         'format': fmt, 'streams': reported_streams,
-        'packets': packet_report, 'packet_probe': packet_probe,
-        'decoded': frame_report, 'decoding_probe': frame_probe,
+        'packets': packet_report, 'packet_probe': packet_records.diagnostics(),
+        'decoded': frame_report, 'decoding_probe': frame_records.diagnostics(),
         'completeness_note': ('decoded frame and packet counts are observations; a difference between them is '
                               'not treated as evidence of incomplete decoding. A clean probe (exit status 0, '
                               'no stderr lines) means no errors were reported, not that decoding is proven complete.'),
+        'windows': recording_windows(budget, {'packets': packet_capture, 'decoded': frame_capture}),
         'native': native, 'candidates': candidates(frame_report, packet_report, streams),
         'eligibility': eligibility(path, metadata)}
     text = json.dumps(summary, indent=1, ensure_ascii=True) + '\n'
