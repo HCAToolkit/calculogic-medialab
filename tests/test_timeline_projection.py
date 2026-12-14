@@ -245,6 +245,13 @@ class AuthorizationTests(unittest.TestCase):
                 self.assertIs(projection.assessment, assessment)
                 self.assertEqual(projection.assessment.status.value, name)
 
+    def test_assertion_flag_must_be_a_bool(self):
+        plan, document = readme_plan(), transcript(1)
+        assessment = assess_transcript_binding(plan, document, EVIDENCE)
+        for flag in (1, 'yes', None):
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, 'bool'):
+                project_transcript(plan, document, assessment, assert_same_source=flag)
+
     def test_assessment_must_belong_to_the_plan_and_transcript(self):
         plan, document = readme_plan(), transcript()
         assessment = assess_transcript_binding(plan, document, EVIDENCE)
