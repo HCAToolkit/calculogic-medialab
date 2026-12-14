@@ -130,18 +130,20 @@ class TranscriptReaderTests(unittest.TestCase):
     def test_records_are_detached_copies_at_every_depth(self):
         # Review of PR #25: nested values were mutable through a read-only outer mapping.
         nested = dict(segment(31000, 35000, 'nested'), language={'code': 'en'}, metadata={'tags': ['a'], 'score': 1})
+        expected = copy.deepcopy(nested)  # transcript() copies segments shallowly, so nested values are shared
         document = transcript(segments=(nested,))
         observation = transcript_observations(document)[0]
         record = observation.record
-        record['text'] = 'changed'
         record['language']['code'] = 'fr'
         record['metadata']['tags'].append('b')
         record['metadata']['extra'] = True
-        self.assertEqual(observation.record, nested)
+        self.assertEqual(observation.record, expected)  # nested values first: the reviewed defect
+        record['text'] = 'changed'
+        self.assertEqual(observation.record, expected)
         self.assertIsNot(observation.record, observation.record)
         document['segments'][0]['language']['code'] = 'de'
         document['segments'][0]['metadata']['tags'].append('c')
-        self.assertEqual(observation.record, nested)
+        self.assertEqual(observation.record, expected)
         self.assertEqual(observation.text, 'nested')
 
     def test_extra_fields_are_kept(self):
