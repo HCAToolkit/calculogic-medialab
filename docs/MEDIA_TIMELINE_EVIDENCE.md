@@ -809,7 +809,7 @@ Observations:
 
 ### 12.6 PO-3: implementation results
 
-Produced by the PO-3 implementation at commit `68b21a3`. For each FFprobe version (6.1.1, 7.1.1, 9.1) and each Python version (3.11.18, 3.12.3, 3.13.18), a report script, given in the PO-3 pull request description, ran four steps:
+Produced by the PO-3 implementation at commit `68b21a3`; later commits change documentation and tests only (one read-only test is split in two). For each FFprobe version (6.1.1, 7.1.1, 9.1) and each Python version (3.11.18, 3.12.3, 3.13.18), a report script, given in the PO-3 pull request description, ran four steps:
 - it observed F1–F6 and O1 with decoding off and hashed their PO-1 projections (`po1_content`);
 - it observed F1–F6, O1 and S1 under `audio_only` and `all` and hashed their PO-2 projections (`po2_content`) and their full content (`observation_content`, operation identity excluded);
 - it printed every PO-3 value, step table, example and `assess_grid` result for F1, F5, F6, S1 and G1–G8 under `all`;
@@ -864,7 +864,7 @@ The difference is within the run-to-run variation. Measured alone over the same 
 These figures agree with the drafting estimate of 12.5. Video decoding remains the cost of `decode=all`.
 
 **Full matrix (criterion 14).**
-- The suite, 500 tests, passed on Python 3.11, 3.12 and 3.13, with and without `-W error`. One test was skipped on each: one of the two version-conditional loop-diagnostic tests of `test_source_resolution.py`, as on main.
+- The suite, 500 tests at `68b21a3` (501 after the split), passed on Python 3.11, 3.12 and 3.13, with and without `-W error`. One test was skipped on each: one of the two version-conditional loop-diagnostic tests of `test_source_resolution.py`, as on main.
 - The real-fixture tests passed on FFprobe 6.1.1, 7.1.1 and 9.1, with FFmpeg of the same version generating the fixtures; the 7.1.1 run skips one subtest, as above.
 - pyflakes reports only its two findings on main.
 
