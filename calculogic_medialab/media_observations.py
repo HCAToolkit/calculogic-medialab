@@ -539,13 +539,13 @@ class ProviderText:
 
 def _check_value(quantity, value, *, reported, inferred=False):
     """The kind rule: which value types each kind accepts. Lengths and counts are non-negative. RationalTicks is
-    accepted only for an inferred position."""
+    accepted only for an inferred position, and RationalTickLength only for the measured grid_max_abs_residual."""
     kind = quantity.kind
     if kind is QuantityKind.POSITION:
         ok = isinstance(value, Ticks) or (reported and isinstance(value, Fraction)) or (
             inferred and isinstance(value, RationalTicks))
-    elif quantity is Quantity.GRID_MAX_ABS_RESIDUAL:
-        ok = isinstance(value, RationalTickLength)
+    elif quantity is Quantity.GRID_MAX_ABS_RESIDUAL:  # only a measured residual (PO3-I2)
+        ok = isinstance(value, RationalTickLength) and not reported and not inferred
     elif kind is QuantityKind.LENGTH:
         ok = (isinstance(value, Ticks) and value.value >= 0) or (
             isinstance(value, Fraction) and value >= 0)
@@ -1124,6 +1124,7 @@ class StreamObservation:
         _check_examples(self.skip_samples_examples, 'skip_samples examples')
         _check_examples(self.discard_padding_examples, 'discard_padding examples')
         _member(self.decoded_inclusion, DecodedInclusion, 'a decoded inclusion')
+        self._check_cadence_shape()  # before anything reads a cadence or grid value (PO3-I1)
         self._check_decoded_shape()
         self._check_consistency()
         self._check_variants()
@@ -1322,9 +1323,9 @@ class StreamObservation:
             if not example.pts.usable or example.pts.time_base != self.time_base:
                 _fail('A continuity example has ticks outside the stream\'s usable time base')
 
-    def _check_cadence(self):
-        """Presentation cadence and grid tests (PO-3, section 3.11): shape, sources, variants, availability,
-        identities between measured values, example arithmetic and qualification agreement."""
+    def _check_cadence_shape(self):
+        """The three PO-3 fields' containers and element types (PO3-I1). Runs before any check that reads a
+        cadence or grid value; it reads only the reported metadata (codec_type and the rates)."""
         cadence = _tuple(self.cadence, 'cadence values')
         table = _tuple(self.presented_steps, 'presented steps')
         grids = _tuple(self.grid_tests, 'grid tests')
@@ -1337,6 +1338,13 @@ class StreamObservation:
             if not isinstance(entry, PresentedStepCount):
                 _fail('Expected PresentedStepCount items as presented steps')
         self._check_grid_sources(grids)
+
+    def _check_cadence(self):
+        """Presentation cadence and grid tests (PO-3, section 3.11), after their shape: variants, availability,
+        identities between measured values, example arithmetic and qualification agreement."""
+        if not self.is_included_video:
+            return
+        cadence, table, grids = self.cadence, self.presented_steps, self.grid_tests
         for value in self._cadence_values():
             if not isinstance(value, (Measured, Unknown)):
                 _fail(f'{value.quantity.label} is measured or unknown')
@@ -1363,7 +1371,7 @@ class StreamObservation:
         tested = self.get(Quantity.CADENCE_TESTED_STEPS).value
         for grid in grids:
             self._check_grid(grid, usable, tested)
-        self._check_populations(pts_quality, tested)
+        self._check_populations(pts_quality, tested, frame_count)
 
     def _check_grid_sources(self, grids):
         """One or two grid tests that partition the rate sources; two sources share one exactly when both rates
@@ -1390,6 +1398,8 @@ class StreamObservation:
             self.get(quantity).value for quantity in CADENCE_DIRECT_COUNTS)
         if tested + untested != max(frame_count - 1, 0):
             _fail('Tested and untested steps do not account for every step between consecutive frames')
+        if tested > max(usable - 1, 0):  # a tested step joins two usable timestamps (PO3-I3)
+            _fail('Tested steps exceed the steps between usable timestamps')
         if non_increasing > tested:
             _fail('Non-increasing steps exceed the tested steps')
         if len(table) > MAX_STEP_TABLE_ENTRIES:
@@ -1400,8 +1410,11 @@ class StreamObservation:
             _fail('The step table and the steps outside it do not account for every tested step')
         if bool(table) != (tested > 0):
             _fail('The step table is non-empty exactly when a step was tested')
-        if sum(entry.steps for entry in table if entry.step <= 0) > non_increasing:
-            _fail('The step table holds more non-increasing steps than were counted')
+        if outside and len(table) != MAX_STEP_TABLE_ENTRIES:  # new values go outside only when it is full (PO3-I3)
+            _fail(f'Steps outside the table need all {MAX_STEP_TABLE_ENTRIES} table entries')
+        retained = sum(entry.steps for entry in table if entry.step <= 0)
+        if not retained <= non_increasing <= retained + outside:
+            _fail('The non-increasing steps contradict the step table and the steps outside it')
         lengths = [self.get(quantity) for quantity in STEP_LENGTHS]
         increasing = tested - non_increasing > 0
         for value in lengths:
@@ -1478,7 +1491,7 @@ class StreamObservation:
                 if tick_grid.locate(example.pts.value - anchor.value.value) != (example.point, example.residual):
                     _fail('A grid example point or residual does not follow from its pts, the anchor and the grid')
 
-    def _check_populations(self, pts_quality, tested):
+    def _check_populations(self, pts_quality, tested, frame_count):
         """One qualification per evidence population: steps (contributing = tested steps) and frames (exactly the
         qualification of PO-2's tested_presented_pts_pairs, which PO-3 reads and does not change)."""
         step_quality = None
@@ -1493,18 +1506,24 @@ class StreamObservation:
                 step_quality = value.qualification
                 if step_quality.records_contributing != tested:
                     _fail(f'{value.quantity.label} counts contributing frames other than the tested steps')
+                # the first frame has no incoming step: exactly one first_frame skip when frames exist (PO3-I3)
+                if dict(step_quality.skip_reasons).get(SkipReason.FIRST_FRAME, 0) != min(frame_count, 1):
+                    _fail('The step qualification needs exactly one first_frame skip when the stream has frames')
             elif value.qualification != step_quality:
                 _fail(f'{value.quantity.label} has a step qualification other than the stream\'s')
 
     def _check_consistency(self):
         operation = self.stream.operation
         expected_tb = self.time_base
+        cadence_values = self._cadence_values()  # PO-3 values always name their pass (PO3-I2)
         for group, kind in ((self.metadata, PassKind.METADATA), (self.packets, PassKind.PACKETS),
-                            (self.decoded, PassKind.DECODED), (self._cadence_values(), PassKind.DECODED)):
+                            (self.decoded, PassKind.DECODED), (cadence_values, PassKind.DECODED)):
             for value in group:
                 if any(op != operation for op in _value_operations(value)):
                     _fail(f'{value.quantity.label} references another operation')
                 ref = _value_pass_ref(value)
+                if ref is None and group is cadence_values:
+                    _fail(f'{value.quantity.label} names no pass; cadence and grid values name the decoded pass')
                 if ref is not None and ref.kind is not kind:
                     _fail(f'{value.quantity.label} names the {ref.kind.value} pass, not the {kind.value} pass')
                 if isinstance(value, (Measured, Inferred)) and value.qualification.pass_ref.kind is not kind:

@@ -230,6 +230,9 @@ class TickGrid:
         return point, offset * den - point * num
 
     def residual_of(self, scaled):
+        """The exact residual in ticks of an integer scaled residual (as `locate_scaled` returns it)."""
+        if type(scaled) is not int:
+            raise ValueError('Expected an integer scaled residual')
         return Fraction(scaled, self.period.denominator)
 
     def locate(self, offset):
