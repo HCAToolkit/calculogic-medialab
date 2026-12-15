@@ -313,6 +313,25 @@ class TickGridTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 TickGrid(10).locate(bad)
 
+    def test_residual_of_takes_an_integer_scaled_residual(self):
+        """PO3-I4: residual_of converts an int scaled residual exactly and rejects anything else with fixed text."""
+        grid = TickGrid(F(1001, 30))
+        self.assertEqual(grid.scale, 30)
+        for scaled in (0, 1, -1, 15, -16, 10**30):
+            with self.subTest(scaled=scaled):
+                self.assertEqual(grid.residual_of(scaled), F(scaled, 30))
+        point, scaled = grid.locate_scaled(1035)
+        self.assertEqual(grid.residual_of(scaled), grid.locate(1035)[1])
+        secret = 'jdoe-private-diary'
+        for bad in (True, False, 1.0, F(1, 2), F(2, 1), '3', secret, None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError) as caught:
+                    grid.residual_of(bad)
+                self.assertEqual(str(caught.exception), 'Expected an integer scaled residual')
+                self.assertNotIn(secret, repr(caught.exception))
+                self.assertIsNone(caught.exception.__cause__)
+                self.assertTrue(caught.exception.__suppress_context__ or caught.exception.__context__ is None)
+
     def test_frozen(self):
         with self.assertRaises(dataclasses.FrozenInstanceError):
             TickGrid(10).period = F(5)

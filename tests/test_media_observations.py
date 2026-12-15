@@ -10,7 +10,7 @@ import unittest
 from fractions import Fraction
 from calculogic_medialab.identity import EvidenceOutcome, FileLocator, SizeMtimeEvidence, check_evidence
 from calculogic_medialab.media_observations import (
-    JSON_INTEGER, ContinuityExample, ContributingAudioFrame, ContributingFrame, ContributingRecord, CoordinateRef,
+    JSON_INTEGER, MAX_STEP_TABLE_ENTRIES, STEP_POPULATION, ContinuityExample, ContributingAudioFrame, ContributingFrame, ContributingRecord, CoordinateRef,
     CoordinateSystem, DecodedInclusion, DecodeSelection, GridAnchor, GridExample, GridExampleKind,
     GridRateSource, GridTest, InferenceMethod, Inferred, PresentedStepCount, RationalTickLength,
     LocalObservationContext, Measured, ObservationError, ObservationOperation, ObservationResult,
@@ -1453,3 +1453,141 @@ class PresentationProjectionTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# --- PO-3 review corrections (PR #36: PO3-I1 to PO3-I3) ---------------------------------------------------------
+
+SECRET = 'jdoe-private-diary'
+
+
+def step_values_rebound(source, target):
+    """`source`'s step-population values, rebound to `target`'s decoded pass (for cross-stream constructions)."""
+    ref = target.get(Q.FRAME_COUNT).pass_ref
+
+    def rebind(value):
+        return dataclasses.replace(value, pass_ref=ref, qualification=dataclasses.replace(value.qualification,
+                                                                                        pass_ref=ref))
+    return lambda a, b: tuple(rebind(x) if x.quantity in STEP_POPULATION else y for x, y in zip(a, b))
+
+
+def requalify_steps(s, **changes):
+    """The stream with the qualification of every step-population value changed alike."""
+    def change(values):
+        return tuple(dataclasses.replace(v, qualification=dataclasses.replace(v.qualification, **changes))
+                     if isinstance(v, Measured) and v.quantity in STEP_POPULATION else v for v in values)
+    return dataclasses.replace(s, cadence=change(s.cadence), grid_tests=tuple(
+        dataclasses.replace(g, values=change(g.values)) for g in s.grid_tests))
+
+
+class ReviewCadenceShapeTests(unittest.TestCase):
+    """PO3-I1: the new fields' containers and element types are checked before any of their contents is read, so
+    malformed arguments give a fixed-text ObservationError, never an incidental Python exception."""
+
+    def test_malformed_containers_and_elements_are_rejected_with_fixed_text(self):
+        s = cadence_observations().stream(0)
+        audio = decoded_observations().stream(1)
+        cases = {
+            'cadence list': dict(cadence=list(s.cadence)),
+            'cadence element': dict(cadence=s.cadence[:-1] + (SECRET,)),
+            'cadence extra element': dict(cadence=s.cadence + (SECRET,)),
+            'presented steps list': dict(presented_steps=list(s.presented_steps)),
+            'presented steps element': dict(presented_steps=(SECRET,)),
+            'grid tests list': dict(grid_tests=list(s.grid_tests)),
+            'grid tests element': dict(grid_tests=(SECRET,)),
+            'grid tests mixed': dict(grid_tests=(s.grid_tests[0], SECRET)),
+        }
+        for name, changes in cases.items():
+            for target in (s, audio):
+                with self.subTest(name, stream=target.stream.index):
+                    with self.assertRaises(ObservationError) as caught:
+                        dataclasses.replace(target, **changes)
+                    error = caught.exception
+                    self.assertNotIn(SECRET, str(error))
+                    self.assertNotIn(SECRET, repr(error))
+                    self.assertEqual(len(error.args), 1)
+                    self.assertIsNone(error.__cause__)
+                    self.assertTrue(error.__suppress_context__ or error.__context__ is None)
+
+
+class ReviewCadencePassTests(unittest.TestCase):
+    """PO3-I2: the measured grid residual is the only home of RationalTickLength, and every stored cadence and grid
+    value names the stream's decoded pass, Unknown values included."""
+
+    def test_rational_tick_length_only_as_the_measured_residual(self):
+        s = cadence_observations().stream(0)
+        measured = s.grid_tests[0].get(Q.GRID_MAX_ABS_RESIDUAL)
+        metadata_ref = s.get(Q.TIME_BASE).pass_ref
+        with self.assertRaisesRegex(ObservationError, 'kind of grid_max_abs_residual'):
+            Reported(Q.GRID_MAX_ABS_RESIDUAL, measured.value, JSON_INTEGER, 'grid_max_abs_residual', metadata_ref)
+        for quantity in (Q.MIN_INCREASING_PRESENTED_STEP, Q.COMMON_TIMESTAMP_SPACING):
+            with self.assertRaises(ObservationError):
+                dataclasses.replace(s.get(quantity), value=measured.value)
+
+    def test_cadence_and_grid_values_name_the_decoded_pass(self):
+        o = cadence_observations(pts=('N/A', 'N/A'))  # every step untested: unknown step lengths and residual
+        s = o.stream(0)
+        packets_ref = s.get(Q.PACKET_COUNT).pass_ref
+        other_ref = cadence_observations().stream(0).get(Q.FRAME_COUNT).pass_ref
+        unknown_spacing = s.get(Q.COMMON_TIMESTAMP_SPACING)
+        self.assertIsInstance(unknown_spacing, Unknown)
+        self.assertEqual(unknown_spacing.pass_ref, s.get(Q.FRAME_COUNT).pass_ref)
+        for name, ref, pattern in (('no pass', None, 'names no pass'), ('packets', packets_ref, 'packets pass'),
+                                   ('another operation', other_ref, 'another operation')):
+            with self.subTest(name):
+                bad = dataclasses.replace(unknown_spacing, pass_ref=ref)
+                with self.assertRaisesRegex(ObservationError, pattern):
+                    dataclasses.replace(s, cadence=replace_in(s.cadence, bad))
+                residual = s.grid_tests[0].get(Q.GRID_MAX_ABS_RESIDUAL)
+                with self.assertRaisesRegex(ObservationError, pattern):
+                    with_grid(s, values=replace_in(s.grid_tests[0].values, dataclasses.replace(residual,
+                                                                                           pass_ref=ref)))
+
+
+class ReviewCadencePopulationTests(unittest.TestCase):
+    """PO3-I3: identities between the tested steps, the usable timestamps, the first-frame skip and the step table
+    that follow from values already retained."""
+
+    def test_tested_steps_need_usable_timestamps(self):
+        dense = cadence_observations(pts=(0, 100, 200, 300, 400)).stream(0)
+        sparse = cadence_observations(pts=(0, 'N/A', 'N/A', 'N/A', 100)).stream(0)
+        self.assertEqual(sparse.get(Q.TESTED_PRESENTED_PTS_PAIRS).qualification.records_contributing, 2)
+        pick = step_values_rebound(dense, sparse)
+        grids = tuple(dataclasses.replace(gs, values=pick(gd.values, gs.values), examples=gd.examples)
+                      for gd, gs in zip(dense.grid_tests, sparse.grid_tests))
+        with self.assertRaisesRegex(ObservationError, 'usable timestamps'):
+            dataclasses.replace(sparse, cadence=pick(dense.cadence, sparse.cadence),
+                                presented_steps=dense.presented_steps, grid_tests=grids)
+
+    def test_exactly_one_first_frame_skip(self):
+        s = cadence_observations().stream(0)
+        q = s.get(Q.CADENCE_TESTED_STEPS).qualification
+        self.assertEqual(q.skip_reasons, ((SkipReason.FIRST_FRAME, 1),))
+        with self.assertRaisesRegex(ObservationError, 'first_frame'):
+            requalify_steps(s, skip_reasons=((SkipReason.MISSING_PTS, 1),))
+        gaps = cadence_observations(pts=(0, 'N/A', 67, 100, 133)).stream(0)
+        q = gaps.get(Q.CADENCE_TESTED_STEPS).qualification
+        reasons = dict(q.skip_reasons)
+        self.assertEqual(reasons[SkipReason.FIRST_FRAME], 1)
+        doubled = tuple((reason, 2 if reason is SkipReason.FIRST_FRAME else count) for reason, count in q.skip_reasons)
+        with self.assertRaisesRegex(ObservationError, 'first_frame'):
+            requalify_steps(gaps, skip_reasons=doubled)
+        empty = cadence_observations(pts=()).stream(0)
+        self.assertEqual(empty.get(Q.CADENCE_TESTED_STEPS).qualification.skip_reasons, ())
+
+    def test_steps_outside_the_table_need_a_full_table(self):
+        s = cadence_observations().stream(0)
+        table = s.presented_steps
+        self.assertLess(len(table), MAX_STEP_TABLE_ENTRIES)
+        moved = next(entry for entry in table if entry.step > 0)
+        with self.assertRaisesRegex(ObservationError, 'all 8 table entries'):
+            dataclasses.replace(s, presented_steps=tuple(e for e in table if e is not moved),
+                                cadence=set_value(s.cadence, Q.CADENCE_STEPS_OUTSIDE_TABLE, moved.steps))
+
+    def test_non_increasing_steps_lie_within_the_table_bounds(self):
+        # 33 -> 40 stays on point 1 at 30 fps: a repeated point with an increasing step, so the grid relation
+        # backward <= non_increasing <= repeated + backward admits a non-increasing count the table cannot hold
+        s = cadence_observations(pts=(0, 33, 40, 67)).stream(0)
+        self.assertEqual(s.grid_tests[0].get(Q.GRID_REPEATED_POINT_STEPS).value, 1)
+        self.assertEqual(s.get(Q.CADENCE_NON_INCREASING_STEPS).value, 0)
+        with self.assertRaisesRegex(ObservationError, 'non-increasing steps'):
+            dataclasses.replace(s, cadence=set_value(s.cadence, Q.CADENCE_NON_INCREASING_STEPS, 1))
