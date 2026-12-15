@@ -1154,8 +1154,13 @@ class StreamObservation:
         """True for a stream included in the decoded pass whose reported codec_type is video (PO-3 scope)."""
         if self.decoded_inclusion is not DecodedInclusion.INCLUDED:
             return False
-        codec_type = self.get(Quantity.CODEC_TYPE)
+        codec_type = self._metadata_value(Quantity.CODEC_TYPE)
         return isinstance(codec_type, Reported) and codec_type.value == 'video'
+
+    def _metadata_value(self, quantity):
+        """A stream metadata value read from the metadata group alone, which construction validates first: checks
+        that run before the other groups are validated read through this, never through `get` (PO3-I1)."""
+        return self.metadata[STREAM_METADATA_QUANTITIES.index(quantity)]
 
     def grid_inputs_usable(self, grid_test):
         """True when the grid's own rate sources and the stream's time_base are all reported."""
@@ -1384,7 +1389,7 @@ class StreamObservation:
         sources = [source for grid in grids for source in grid.sources]
         if sources != list(GridRateSource):
             _fail('Grid tests partition the rate sources, ordered by their first source')
-        rates = [self.get(source.quantity) for source in GridRateSource]
+        rates = [self._metadata_value(source.quantity) for source in GridRateSource]
         shared = all(isinstance(rate, Reported) for rate in rates) and rates[0].value == rates[1].value
         if (len(grids) == 1) != shared:
             _fail('Two rate sources share a grid test exactly when both are reported and equal')
