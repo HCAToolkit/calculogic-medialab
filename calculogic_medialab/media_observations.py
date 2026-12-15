@@ -1342,9 +1342,6 @@ class StreamObservation:
                 _fail(f'{value.quantity.label} is measured or unknown')
             if isinstance(value, Unknown) and value.reason not in _DECODED_UNKNOWN_REASONS:
                 _fail(f'{value.quantity.label} cannot be unknown as {value.reason.value}')
-            if isinstance(value, Unknown) and value.reason is UnknownReason.INPUT_UNAVAILABLE \
-                    and value.quantity not in GRID_QUANTITIES:
-                _fail(f'{value.quantity.label} has no declared inputs, so it cannot be input_unavailable')
         for value in cadence:
             if value.quantity in STEP_LENGTHS + (Quantity.COMMON_TIMESTAMP_SPACING,) and \
                     isinstance(value, Measured) and (not isinstance(value.value, Ticks) or value.value.value <= 0):

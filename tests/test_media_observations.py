@@ -2,7 +2,8 @@
 
 Covers acceptance criteria 3 (variants, kinds, invalid constructions, consistency invariants), 4 (supported
 comparisons), 6 (result and local-context agreement) and the identity part of 7; for the decoded pass (issue #33,
-PO-2), its criteria 3 (contracts), 4 (the inclusion table) and the content part of 7.
+PO-2), its criteria 3 (contracts), 4 (the inclusion table) and the content part of 7; for presentation cadence
+and timestamp grids (issue #35, PO-3), its criteria 3 (contracts at their owners) and 5 (assess_grid).
 """
 import dataclasses
 import unittest
@@ -10,13 +11,17 @@ from fractions import Fraction
 from calculogic_medialab.identity import EvidenceOutcome, FileLocator, SizeMtimeEvidence, check_evidence
 from calculogic_medialab.media_observations import (
     JSON_INTEGER, ContinuityExample, ContributingAudioFrame, ContributingFrame, ContributingRecord, CoordinateRef,
-    CoordinateSystem, DecodedInclusion, DecodeSelection, InferenceMethod, Inferred,
+    CoordinateSystem, DecodedInclusion, DecodeSelection, GridAnchor, GridExample, GridExampleKind,
+    GridRateSource, GridTest, InferenceMethod, Inferred, PresentedStepCount, RationalTickLength,
     LocalObservationContext, Measured, ObservationError, ObservationOperation, ObservationResult,
     PacketPassCoverage, PassExecution, PassKind, PassRef, ProviderText, Qualification, Quantity,
     QuantityKind, RationalTicks, Reported, SideDataExample, SkipReason, StopReason, StreamRef, Ticks, TimeBase,
     Unknown, UnknownReason, compare_positions, decoded_inclusion, position_difference, positions_equal)
+from calculogic_medialab.presentation_cadence import (
+    EvidenceLimit, GridAssessment, GridDeparture, GridPlacement, IndeterminateSequence, assess_grid)
 from observation_support import (
-    frame, metadata_json, observe, observe_decoded, observation_content, packet, packets, stream)
+    PO3_FIELDS, frame, metadata_json, observe, observe_decoded, observation_content, packet, packets, po2_content,
+    stream)
 
 
 def two_stream_observations(operation=None):
@@ -1076,6 +1081,374 @@ class ReviewProjectionTests(unittest.TestCase):
             po1_content((end.value,))
         with self.assertRaisesRegex(TypeError, 'Unexpected dataclass'):
             po1_content(end.inputs)
+
+
+# --- Presentation cadence and timestamp grids (issue #35, PO-3) ------------------------------------------------
+
+BASE_PTS = (0, 33, 67, 100, 200, 205, 233)  # points 0, 1, 2, 3, 6, 6, 7 at 30 fps: a skip, an off-point, a repeat
+
+
+def cadence_observations(pts=BASE_PTS, r='30/1', avg='30/1', tb='1/1000', streams=1, **options):
+    metadata = metadata_json(*(stream(i, time_base=tb, r_frame_rate=r, avg_frame_rate=avg) for i in range(streams)))
+    lines = [line for i in range(streams) for p in pts for line in frame(i, p, 33)]
+    return observe_decoded(metadata, lines, DecodeSelection.ALL, **options)[0]
+
+
+def replace_in(values, *replacements):
+    by_quantity = {value.quantity: value for value in replacements}
+    return tuple(by_quantity.get(v.quantity, v) for v in values)
+
+
+def with_grid(s, index=0, **changes):
+    grids = list(s.grid_tests)
+    grids[index] = dataclasses.replace(grids[index], **changes)
+    return dataclasses.replace(s, grid_tests=tuple(grids))
+
+
+def set_value(group, quantity, new):
+    """The group with one measured value's value changed (its own construction checks run)."""
+    return replace_in(group, dataclasses.replace(next(v for v in group if v.quantity is quantity), value=new))
+
+
+class PresentationValueTypeTests(unittest.TestCase):
+    """Criterion 3: the new value types reject floats, bool, wrong types and out-of-range values."""
+
+    def test_rational_tick_length(self):
+        length = RationalTickLength(Fraction(1, 3), MS)
+        self.assertEqual(length.seconds, Fraction(1, 3000))
+        for bad in (1, 0.5, True, Fraction(-1, 3), '1/3'):
+            with self.assertRaises(ObservationError, msg=repr(bad)):
+                RationalTickLength(bad, MS)
+        for bad in (None, Unknown(Q.TIME_BASE, UnknownReason.MALFORMED), Fraction(1, 1000)):
+            with self.assertRaises(ObservationError):
+                RationalTickLength(Fraction(1, 3), bad)
+
+    def test_only_the_maximum_residual_is_a_rational_tick_length(self):
+        q = Qualification(PassRef(ObservationOperation.new(), PassKind.DECODED), 1, 1, 0)
+        Measured(Q.GRID_MAX_ABS_RESIDUAL, RationalTickLength(Fraction(0), MS), q.pass_ref, q)
+        for quantity, bad in ((Q.GRID_MAX_ABS_RESIDUAL, Ticks(1, MS)), (Q.GRID_MAX_ABS_RESIDUAL, Fraction(1)),
+                              (Q.COMMON_TIMESTAMP_SPACING, RationalTickLength(Fraction(1), MS)),
+                              (Q.MAX_DTS, RationalTickLength(Fraction(1), MS))):
+            with self.assertRaises(ObservationError, msg=quantity.label):
+                Measured(quantity, bad, q.pass_ref, q)
+
+    def test_presented_step_count(self):
+        self.assertEqual(PresentedStepCount(-5, 1).step, -5)
+        for step, steps in ((True, 1), (1.0, 1), (1, 0), (1, True), (1, 1.0), ('1', 1)):
+            with self.assertRaises(ObservationError, msg=repr((step, steps))):
+                PresentedStepCount(step, steps)
+
+    def test_grid_example(self):
+        good = dict(kind=GridExampleKind.SKIP, ordinal=3, pts=Ticks(100, MS), point=3, residual=Fraction(0),
+                    skipped_points=2)
+        GridExample(**good)
+        for change in (dict(kind='skip'), dict(ordinal=-1), dict(ordinal=True), dict(pts=100), dict(point=1.0),
+                       dict(point=True), dict(residual=0), dict(residual=0.5), dict(skipped_points=0),
+                       dict(kind=GridExampleKind.BACKWARD), dict(kind=GridExampleKind.OFF_POINT, skipped_points=0)):
+            with self.assertRaises(ObservationError, msg=repr(change)):
+                GridExample(**{**good, **change})
+        GridExample(**{**good, 'kind': GridExampleKind.OFF_POINT, 'skipped_points': 0, 'residual': Fraction(-1)})
+
+
+class GridTestLocalTests(unittest.TestCase):
+    """Criterion 3: GridTest is constructible alone with its local checks."""
+
+    def setUp(self):
+        self.s = cadence_observations().stream(0)
+        self.g = self.s.grid_tests[0]
+
+    def rejects(self, pattern=None, **changes):
+        with self.assertRaisesRegex(ObservationError, pattern or ''):
+            dataclasses.replace(self.g, **changes)
+
+    def test_as_produced_and_alone(self):
+        self.assertEqual(self.g.sources, (GridRateSource.R_FRAME_RATE, GridRateSource.AVG_FRAME_RATE))
+        self.assertIs(self.g.anchor, GridAnchor.FIRST_PRESENTED_PTS)
+        self.assertEqual([e.kind for e in self.g.examples], [GridExampleKind.SKIP, GridExampleKind.OFF_POINT,
+                                                             GridExampleKind.REPEATED_POINT])
+        self.assertEqual(GridTest(self.g.sources, self.g.anchor, self.g.values, self.g.examples), self.g)
+
+    def test_sources_and_anchor(self):
+        r, avg = GridRateSource
+        for sources in ((), (avg, r), (r, r), [r], ('r_frame_rate',)):
+            self.rejects(None, sources=sources)
+        self.rejects('anchor', anchor='first_presented_pts')
+
+    def test_group_variants_and_inputs(self):
+        self.rejects('canonical order', values=self.g.values[1:] + self.g.values[:1])
+        exact = self.g.get(Q.GRID_EXACT_FRAMES)
+        self.rejects('cannot be unknown as not_reported', values=replace_in(self.g.values, Unknown(
+            Q.GRID_EXACT_FRAMES, UnknownReason.NOT_REPORTED, pass_ref=exact.pass_ref)))
+        with self.assertRaises(ObservationError):  # a grid quantity does not declare sample_rate
+            Unknown(Q.GRID_EXACT_FRAMES, UnknownReason.INPUT_UNAVAILABLE, pass_ref=exact.pass_ref,
+                    missing_inputs=((self.s.stream, Q.SAMPLE_RATE),))
+        r_only = dataclasses.replace(self.g, sources=(GridRateSource.R_FRAME_RATE,))
+        with self.assertRaisesRegex(ObservationError, 'not one of its sources'):
+            dataclasses.replace(r_only, values=replace_in(r_only.values, Unknown(
+                Q.GRID_EXACT_FRAMES, UnknownReason.INPUT_UNAVAILABLE, pass_ref=exact.pass_ref,
+                missing_inputs=((self.s.stream, Q.AVG_FRAME_RATE),))))
+
+    def test_count_relations(self):
+        self.rejects('Skipped grid points', values=set_value(self.g.values, Q.GRID_SKIPPED_POINTS, 0))
+        self.rejects('maximum residual', values=set_value(self.g.values, Q.GRID_MAX_ABS_RESIDUAL,
+                                                          RationalTickLength(Fraction(0), MS)))
+        self.rejects('below one tick', values=set_value(self.g.values, Q.GRID_MAX_ABS_RESIDUAL,
+                                                        RationalTickLength(Fraction(1, 2), MS)))
+
+    def test_examples(self):
+        skip, off, repeated = self.g.examples
+        self.rejects('ordered', examples=(off, skip, repeated))
+        self.rejects('ordered', examples=(skip, skip, off, repeated))
+        self.rejects('first 1 skip', examples=(off, repeated))
+        self.rejects('GridExample', examples=(skip, off, repeated, 'x'))
+        big = dataclasses.replace(off, residual=Fraction(-6))
+        self.rejects('exceeds the maximum', examples=(skip, big, repeated))
+        failed = tuple(Unknown(v.quantity, UnknownReason.FAILED, pass_ref=v.pass_ref) for v in self.g.values)
+        self.rejects(None, values=failed)
+
+
+class CadenceStreamInvariantTests(unittest.TestCase):
+    """Criterion 3: each 3.11 stream invariant rejects its violation, and a valid GridTest that disagrees with the
+    stream's rates, anchor, time base, cadence or qualifications is rejected."""
+
+    def setUp(self):
+        self.o = cadence_observations()
+        self.s = self.o.stream(0)
+        self.g = self.s.grid_tests[0]
+
+    def rejects(self, pattern=None, stream_=None, **changes):
+        with self.assertRaisesRegex(ObservationError, pattern or ''):
+            dataclasses.replace(stream_ or self.s, **changes)
+
+    def test_shape(self):
+        mixed = decoded_observations()  # video 0 and audio 1 of one operation
+        self.rejects('Only an included video', stream_=mixed.stream(1), cadence=mixed.stream(0).cadence)
+        self.rejects('canonical order', cadence=self.s.cadence[:-1])
+        self.rejects('one or two grid tests', grid_tests=())
+        self.rejects('one or two grid tests', grid_tests=(self.g,) * 3)
+        self.rejects('PresentedStepCount', presented_steps=((33, 1),))
+        off = decoded_observations(DecodeSelection.AUDIO_ONLY).stream(0)
+        self.assertEqual((off.cadence, off.presented_steps, off.grid_tests), ((), (), ()))
+        self.rejects('Only an included video', stream_=mixed.stream(1), grid_tests=mixed.stream(0).grid_tests)
+
+    def test_source_partition_and_sharing(self):
+        r, avg = GridRateSource
+        split = (dataclasses.replace(self.g, sources=(r,)), dataclasses.replace(self.g, sources=(avg,)))
+        self.rejects('exactly when both are reported and equal', grid_tests=split)
+        self.rejects('partition', grid_tests=(split[0],))
+        self.rejects('partition', grid_tests=(split[1], split[0]))
+        different = cadence_observations(r='60/1').stream(0)
+        merged = dataclasses.replace(different.grid_tests[1], sources=(r, avg))
+        with self.assertRaises(ObservationError):
+            dataclasses.replace(different, grid_tests=(merged,))
+
+    def test_cadence_identities(self):
+        c = self.s.cadence
+        self.rejects('every step between', cadence=set_value(c, Q.CADENCE_UNTESTED_STEPS, 1))
+        self.rejects('exceed the tested', cadence=set_value(c, Q.CADENCE_NON_INCREASING_STEPS, 7))
+        self.rejects('account for every tested step', cadence=set_value(c, Q.CADENCE_STEPS_OUTSIDE_TABLE, 1))
+        table = self.s.presented_steps
+        self.rejects('increasing step order', presented_steps=table[::-1])
+        self.rejects('account for every tested step', presented_steps=table[1:])
+        self.rejects('exceeds the largest', cadence=set_value(c, Q.MIN_INCREASING_PRESENTED_STEP, Ticks(101, MS)))
+        self.rejects('outside the increasing', cadence=set_value(c, Q.MAX_INCREASING_PRESENTED_STEP, Ticks(99, MS)))
+        self.rejects('positive number of Ticks', cadence=set_value(c, Q.COMMON_TIMESTAMP_SPACING, Ticks(0, MS)))
+        self.rejects('not a multiple', cadence=set_value(c, Q.COMMON_TIMESTAMP_SPACING, Ticks(5, MS)))
+        self.rejects('exceed the usable', cadence=set_value(c, Q.COMMON_SPACING_OFFSETS, 7))
+        self.rejects('Distinct spacing', cadence=set_value(c, Q.COMMON_SPACING_DISTINCT_OFFSETS, 0))
+        self.rejects('Distinct spacing', cadence=set_value(c, Q.COMMON_SPACING_DISTINCT_OFFSETS, 3))
+
+    def test_availability(self):
+        c = self.s.cadence
+        spacing = self.s.get(Q.COMMON_TIMESTAMP_SPACING)
+        self.rejects('measured', cadence=replace_in(c, Unknown(
+            Q.CADENCE_TESTED_STEPS, UnknownReason.INSUFFICIENT_RECORDS, pass_ref=spacing.pass_ref)))
+        self.rejects('measured exactly when', cadence=replace_in(c, Unknown(
+            Q.COMMON_TIMESTAMP_SPACING, UnknownReason.INSUFFICIENT_RECORDS, pass_ref=spacing.pass_ref)))
+        with self.assertRaisesRegex(ObservationError, 'no declared inputs'):  # cadence declares no inputs
+            Unknown(Q.MIN_INCREASING_PRESENTED_STEP, UnknownReason.INPUT_UNAVAILABLE, pass_ref=spacing.pass_ref,
+                    missing_inputs=((self.s.stream, Q.TIME_BASE),))
+        plain = cadence_observations((0, 33, 67)).stream(0)  # no examples, so the grid test is locally valid
+        g = plain.grid_tests[0]
+        residual = g.get(Q.GRID_MAX_ABS_RESIDUAL)
+        for reason, missing in ((UnknownReason.INSUFFICIENT_RECORDS, ()),
+                                (UnknownReason.INPUT_UNAVAILABLE, ((plain.stream, Q.TIME_BASE),))):
+            unknown = Unknown(Q.GRID_MAX_ABS_RESIDUAL, reason, pass_ref=residual.pass_ref, missing_inputs=missing)
+            with self.assertRaises(ObservationError):
+                with_grid(plain, 0, values=replace_in(g.values, unknown))
+
+    def test_missing_inputs_are_exact(self):
+        s = cadence_observations(r=None).stream(0)
+        g = s.grid_tests[0]
+        exact = g.get(Q.GRID_EXACT_FRAMES)
+        self.assertEqual(exact.missing_inputs, ((s.stream, Q.R_FRAME_RATE),))
+        wrong = dataclasses.replace(exact, missing_inputs=((s.stream, Q.TIME_BASE),))
+        with self.assertRaisesRegex(ObservationError, 'exactly the unknown inputs'):
+            with_grid(s, 0, values=replace_in(g.values, wrong))
+
+    def test_grid_identities(self):
+        values = self.g.values
+        for quantity, new, pattern in (
+                (Q.GRID_EXACT_FRAMES, 4, 'usable pts'),
+                (Q.GRID_REGULAR_STEPS, 5, 'every tested step')):
+            with self.subTest(quantity=quantity.label):
+                with self.assertRaisesRegex(ObservationError, pattern):
+                    with_grid(self.s, 0, values=set_value(values, quantity, new))
+        backward = cadence_observations((0, 33, 0, 33)).stream(0)
+        g = backward.grid_tests[0]
+        self.assertEqual(g.get(Q.GRID_BACKWARD_STEPS).value, 1)
+        with self.assertRaisesRegex(ObservationError, 'non-increasing'):
+            dataclasses.replace(backward, cadence=set_value(backward.cadence, Q.CADENCE_NON_INCREASING_STEPS, 0),
+                                presented_steps=tuple(PresentedStepCount(e.step, e.steps) for e in
+                                                      backward.presented_steps))
+
+    def test_residual_bound_and_time_base(self):
+        s = cadence_observations((0, 16, 32), tb='1/1000', r='100/1', avg='100/1').stream(0)  # period 10
+        g = s.grid_tests[0]
+        self.assertEqual(g.get(Q.GRID_MAX_ABS_RESIDUAL).value.value, 4)
+        too_far = set_value(g.values, Q.GRID_MAX_ABS_RESIDUAL, RationalTickLength(Fraction(6), MS))
+        with self.assertRaisesRegex(ObservationError, 'half a grid period'):
+            with_grid(s, 0, values=too_far)
+        other = set_value(self.g.values, Q.GRID_MAX_ABS_RESIDUAL, RationalTickLength(Fraction(5), TimeBase(
+            Fraction(1, 90000))))
+        with self.assertRaisesRegex(ObservationError, 'time base'):
+            with_grid(self.s, 0, values=other)
+
+    def test_example_arithmetic(self):
+        skip, off, repeated = self.g.examples
+        moved = dataclasses.replace(skip, point=7)
+        with self.assertRaisesRegex(ObservationError, 'does not follow'):
+            with_grid(self.s, 0, examples=(moved, off, repeated))
+        foreign = dataclasses.replace(off, pts=Ticks(205, TimeBase(Fraction(1, 90000))))
+        with self.assertRaisesRegex(ObservationError, 'time base'):
+            with_grid(self.s, 0, examples=(skip, foreign, repeated))
+        rate_changed = cadence_observations(r='60/1', avg='60/1').stream(0)  # same pts, another period
+        with self.assertRaises(ObservationError):
+            dataclasses.replace(rate_changed, grid_tests=self.s.grid_tests)
+
+    def test_one_qualification_per_population(self):
+        count = self.g.get(Q.GRID_EXACT_FRAMES)
+        q = count.qualification
+        skewed = dataclasses.replace(q, records_contributing=q.records_contributing - 1,
+                                     records_skipped=q.records_skipped + 1, skip_reasons=((SkipReason.MISSING_PTS, 1),))
+        with self.assertRaisesRegex(ObservationError, 'usable pts'):
+            with_grid(self.s, 0, values=replace_in(self.g.values, dataclasses.replace(count, qualification=skewed)))
+        steps = self.g.get(Q.GRID_REGULAR_STEPS)
+        sq = steps.qualification
+        other = dataclasses.replace(sq, skip_reasons=((SkipReason.MISSING_PTS, 1),))
+        with self.assertRaisesRegex(ObservationError, 'step qualification'):
+            with_grid(self.s, 0, values=replace_in(self.g.values, dataclasses.replace(steps, qualification=other)))
+
+    def test_frame_population_reads_po2_in_its_three_available_cases(self):
+        cases = [cadence_observations().stream(0), cadence_observations(('N/A', 'N/A')).stream(0),
+                 cadence_observations(()).stream(0)]
+        for s in cases:
+            reference = s.get(Q.TESTED_PRESENTED_PTS_PAIRS).qualification
+            for v in s.cadence + s.grid_tests[0].values:
+                if isinstance(v, Measured) and v.quantity in (Q.COMMON_SPACING_OFFSETS, Q.GRID_EXACT_FRAMES):
+                    self.assertEqual(v.qualification, reference)
+        failed = cadence_observations((), exit_status=1).stream(0)
+        self.assertTrue(all(isinstance(v, Unknown) for v in failed.cadence))
+        self.assertIsInstance(failed.get(Q.TESTED_PRESENTED_PTS_PAIRS), Unknown)
+
+    def test_set_level_availability(self):
+        o = cadence_observations((0,), exit_status=1)
+        s = o.stream(0)
+        failed = s.get(Q.MIN_INCREASING_PRESENTED_STEP)
+        self.assertIs(failed.reason, UnknownReason.FAILED)
+        insufficient = dataclasses.replace(failed, reason=UnknownReason.INSUFFICIENT_RECORDS)
+        with self.assertRaisesRegex(ObservationError, 'insufficient_records although the decoded pass did not'):
+            with_stream(o, 0, cadence=replace_in(s.cadence, insufficient))
+
+
+class AssessGridTests(unittest.TestCase):
+    """Criterion 5: placement rows, sequence, evidence limits, membership and the absence of a verdict."""
+
+    def assess(self, o, index=0, grid=0):
+        return assess_grid(o, index, o.stream(index).grid_tests[grid])
+
+    def test_placement_rows(self):
+        cases = [
+            (dict(pts=(0, 33, 67)), GridPlacement.WITHIN_ONE_TICK),
+            (dict(pts=(0, 50, 100), r='20/1', avg='20/1'), GridPlacement.EXACT),
+            (dict(pts=(0, 50, 104), r='20/1', avg='20/1'), GridPlacement.OUTSIDE_TOLERANCE),
+            (dict(pts=(0, 512, 1088, 1600), tb='1/16000'), GridPlacement.COMPATIBLE_WITH_COMMON_SPACING),
+            (dict(pts=(0, 1, 2), tb='1/40', r='60/1', avg='60/1'), GridPlacement.INDETERMINATE),
+            (dict(pts=(0,)), GridPlacement.INDETERMINATE),
+            (dict(pts=(0, 33), tb=None), GridPlacement.INDETERMINATE),
+        ]
+        for options, placement in cases:
+            with self.subTest(**{k: str(v) for k, v in options.items()}):
+                self.assertEqual(self.assess(cadence_observations(**options)).placement, placement)
+
+    def test_good_placement_disrupted_sequence_and_limits_at_once(self):
+        lines = [line for p in (0, 33, 67) for line in frame(0, p, 33)] + frame(0, 90, 33, extra=['pts=90']) \
+            + [line for p in (100, 133, 233, 'N/A', 300) for line in frame(0, p, 33)]
+        o = observe_decoded(metadata_json(stream(0, r_frame_rate='30/1', avg_frame_rate='30/1')), lines,
+                            DecodeSelection.ALL, exit_status=1)[0]
+        a = self.assess(o)
+        self.assertEqual(a.placement, GridPlacement.WITHIN_ONE_TICK)
+        self.assertEqual(a.sequence, (GridDeparture.SKIPPED_POINTS,))
+        self.assertEqual(a.evidence_limits, (EvidenceLimit.INCOMPLETE_PASS, EvidenceLimit.MISSING_TIMESTAMPS,
+                                             EvidenceLimit.UNTESTED_STEPS, EvidenceLimit.UNATTRIBUTED_RECORDS))
+
+    def test_each_departure_and_unit_advances(self):
+        a = self.assess(cadence_observations())
+        self.assertEqual(a.sequence, (GridDeparture.SKIPPED_POINTS, GridDeparture.REPEATED_POINTS))
+        self.assertEqual(self.assess(cadence_observations((0, 33, 0))).sequence, (GridDeparture.BACKWARD_STEPS,))
+        self.assertEqual(self.assess(cadence_observations((0, 33, 67))).sequence, ())
+        unknown = self.assess(cadence_observations((0, 33), r=None))
+        self.assertIs(unknown.sequence, IndeterminateSequence.INDETERMINATE)
+        self.assertIn(EvidenceLimit.MISSING_INPUTS, unknown.evidence_limits)
+
+    def test_anchor_only_and_empty_streams_always_have_limits(self):
+        for pts in ((), (0,), ('N/A',)):
+            a = self.assess(cadence_observations(pts))
+            self.assertEqual((a.placement, a.sequence),
+                             (GridPlacement.INDETERMINATE, IndeterminateSequence.INDETERMINATE))
+            self.assertTrue(a.evidence_limits)
+            self.assertIn(EvidenceLimit.INSUFFICIENT_PLACEMENT_EVIDENCE, a.evidence_limits)
+
+    def test_a_failed_empty_stream_reads_no_count_or_qualification(self):
+        o = cadence_observations((), r=None, tb='1/40', exit_status=1)
+        self.assertIsInstance(o.stream(0).get(Q.TESTED_PRESENTED_PTS_PAIRS), Unknown)
+        a = self.assess(o)
+        self.assertEqual((a.placement, a.sequence), (GridPlacement.INDETERMINATE, IndeterminateSequence.INDETERMINATE))
+        self.assertEqual(a.evidence_limits, (EvidenceLimit.INCOMPLETE_PASS, EvidenceLimit.MISSING_INPUTS,
+                                             EvidenceLimit.INSUFFICIENT_PLACEMENT_EVIDENCE,
+                                             EvidenceLimit.INSUFFICIENT_SEQUENCE_EVIDENCE))
+        coarse = self.assess(cadence_observations((), tb='1/40', r='60/1', avg='60/1', exit_status=1))
+        self.assertIn(EvidenceLimit.COARSE_TIME_BASE, coarse.evidence_limits)
+
+    def test_membership_is_identity(self):
+        o = cadence_observations((0, 33, 67), streams=2)  # no examples: ordinals differ between streams
+        first, second = o.stream(0).grid_tests[0], o.stream(1).grid_tests[0]
+        self.assertEqual(first, second)
+        self.assertIsNot(first, second)
+        assess_grid(o, 0, first)
+        with self.assertRaisesRegex(ObservationError, 'not a member'):
+            assess_grid(o, 0, second)
+        with self.assertRaisesRegex(ObservationError, 'not in the observation set'):
+            assess_grid(o, 5, first)
+        with self.assertRaisesRegex(ObservationError, 'not a member'):
+            assess_grid(o, 0, dataclasses.replace(first))
+
+    def test_no_verdict_fields(self):
+        self.assertEqual([f.name for f in dataclasses.fields(GridAssessment)],
+                         ['placement', 'sequence', 'evidence_limits'])
+
+
+class PresentationProjectionTests(unittest.TestCase):
+    """Criteria 6 and 7 at the helper level: both projections drop exactly the PO-3 fields by name."""
+
+    def test_po2_projection(self):
+        o = cadence_observations()
+        projected = po2_content(o)
+        self.assertNotIn('grid_tests', repr(projected))
+        self.assertIn('decoded_inclusion', repr(projected))
+        self.assertEqual(PO3_FIELDS, {'StreamObservation': ('cadence', 'presented_steps', 'grid_tests')})
+        with self.assertRaisesRegex(TypeError, 'Unexpected dataclass'):
+            po2_content(o.stream(0).grid_tests)
 
 
 if __name__ == '__main__':

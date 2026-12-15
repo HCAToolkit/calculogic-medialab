@@ -1018,5 +1018,49 @@ class ReviewSubtitleSelectionTests(unittest.TestCase):
         self.assertEqual((o.decoded_coverage.subtitle_sections, o.stream(0).get(Q.FRAME_COUNT).value), (1, 3))
 
 
+class CadenceWiringTests(unittest.TestCase):
+    """Issue #35 (PO-3): the decoded aggregator forwards attributed video records and attributable rejected
+    records to one cadence accumulator per included video stream, and nothing else."""
+
+    def video(self, index=0):
+        return stream(index, r_frame_rate='30/1', avg_frame_rate='30/1')
+
+    def test_one_accumulator_per_included_video_stream(self):
+        interpreted = interpret_metadata(metadata_json(self.video(), aac(index=1), self.video(2)),
+                                         ObservationOperation.new())
+        streams = DecodedPass(interpreted, ALL).aggregator._streams
+        self.assertEqual([index for index, s in sorted(streams.items()) if s.cadence is not None], [0, 2])
+        audio_only = DecodedPass(interpreted, AUDIO).aggregator._streams
+        self.assertTrue(all(s.cadence is None for s in audio_only.values()))
+
+    def test_attributed_pts_and_skip_reasons_are_forwarded(self):
+        lines = frames(frame(0, 0, 33), frame(0, 'N/A', 33), frame(0, 'x', 33), frame(0, 100, 33),
+                       frame(1, 0, nb_samples=1024))
+        o = decoded([self.video(), aac(index=1)], lines, ALL)
+        video = o.stream(0)
+        reasons = dict(video.get(Q.CADENCE_TESTED_STEPS).qualification.skip_reasons)
+        self.assertEqual((reasons[SkipReason.MISSING_PTS], reasons[SkipReason.MALFORMED_PTS]), (1, 1))
+        self.assertEqual(video.get(Q.COMMON_SPACING_OFFSETS).value, 1)
+        self.assertEqual(o.stream(1).grid_tests, ())
+
+    def test_only_attributable_rejected_records_break_adjacency(self):
+        cases = [(['pts=50'], 1, 1), (['stream_index=0'], 0, 1)]  # attributable to 0, then unattributable
+        for extra, untested, malformed in cases:
+            with self.subTest(extra=extra):
+                lines = frames(frame(0, 0, 33), frame(0, 33, 33), frame(0, 50, 33, extra=extra), frame(0, 67, 33))
+                o = decoded([self.video()], lines, ALL)
+                self.assertEqual(o.stream(0).get(Q.CADENCE_UNTESTED_STEPS).value, untested)
+                self.assertEqual(o.decoded_coverage.records_malformed, malformed)
+        lines = frames(frame(0, 0, 33), frame(1, 5, 33, extra=['pts=5']), frame(0, 33, 33))
+        o = decoded([self.video(), self.video(1)], lines, ALL)  # a rejected record of another stream
+        self.assertEqual(o.stream(0).get(Q.CADENCE_UNTESTED_STEPS).value, 0)
+
+    def test_records_of_unincluded_streams_never_reach_the_accumulator(self):
+        lines = frames(frame(0, 0, 33), frame(7, 10, 33), frame(1, 0, nb_samples=1024), frame(0, 33, 33))
+        o = decoded([self.video(), aac(index=1)], lines, ALL)
+        self.assertEqual(o.stream(0).get(Q.CADENCE_TESTED_STEPS).value, 1)
+        self.assertEqual(o.decoded_coverage.records_unassigned, 1)
+
+
 if __name__ == '__main__':
     unittest.main()
