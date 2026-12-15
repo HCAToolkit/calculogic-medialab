@@ -165,37 +165,61 @@ def observe_decoded(metadata, frame_lines, selection, *, packet_lines=(), exit_s
     return observations, decoded
 
 
-# The PO-2 fields `po1_content` drops, by owning class and field name (criterion 12). Any other field it does not
-# know fails, so a new field cannot slip into or out of the PO-1 projection silently.
+# The PO-2 fields `po1_content` drops, by owning class and field name (criterion 12).
 PO2_FIELDS = {
-    'StreamObservation': frozenset(('decoded_inclusion', 'decoded', 'continuity_examples')),
-    'StreamTimingObservations': frozenset(('decode_selection', 'decoded_execution', 'decoded_coverage')),
-    'Unknown': frozenset(('missing_inputs',)),
-    'PassSelection': frozenset(('stream_specifier',)),
+    'StreamObservation': ('decoded_inclusion', 'decoded', 'continuity_examples'),
+    'StreamTimingObservations': ('decode_selection', 'decoded_execution', 'decoded_coverage'),
+    'Unknown': ('missing_inputs',),
+    'PassSelection': ('stream_specifier',),
 }
+# Every dataclass a PO-1 observation set can hold, with its PO-1 fields in order, as PO-1 (merge 981ee43) declared
+# them. ObservationOperation is replaced by a placeholder before its fields are read. Any other dataclass, and any
+# field neither listed here nor named above, fails the projection (PO2-I4).
 PO1_FIELDS = {
     'StreamTimingObservations': ('operation', 'streams', 'format', 'metadata_execution', 'packet_execution',
                                  'packet_coverage', 'evidence_outcome', 'provenance'),
     'StreamObservation': ('stream', 'metadata', 'packets', 'skip_samples_examples', 'discard_padding_examples'),
+    'FormatObservation': ('operation', 'values'),
+    'Reported': ('quantity', 'value', 'raw', 'field', 'pass_ref'),
+    'Measured': ('quantity', 'value', 'pass_ref', 'qualification', 'coordinate'),
+    'Inferred': ('quantity', 'value', 'method', 'inputs', 'qualification', 'coordinate'),
     'Unknown': ('quantity', 'reason', 'coordinate', 'pass_ref'),
+    'ContributingRecord': ('stream', 'ordinal', 'pts', 'duration'),
+    'Qualification': ('pass_ref', 'records_considered', 'records_contributing', 'records_skipped', 'skip_reasons'),
+    'SideDataExample': ('ordinal', 'pts', 'value'),
+    'Ticks': ('value', 'time_base'),
+    'TimeBase': ('value',),
+    'ProviderText': ('text',),
+    'StreamRef': ('operation', 'index'),
+    'PassRef': ('operation', 'kind'),
+    'CoordinateRef': ('operation', 'system', 'stream'),
+    'PassExecution': ('pass_ref', 'attempted', 'started', 'exit_status', 'stderr_line_count', 'stopped',
+                      'structurally_complete_end'),
+    'PacketPassCoverage': ('pass_ref', 'records_encountered', 'records_malformed', 'records_without_stream_index',
+                           'records_malformed_stream_index', 'records_unassigned', 'records_attributed',
+                           'incomplete_record_discarded'),
+    'Provenance': ('provider', 'tool_version', 'passes'),
     'PassSelection': ('kind', 'writer', 'entries'),
 }
+_CONTRACTS_MODULE = 'calculogic_medialab.media_observations'
 
 
 def po1_content(value):
-    """`observation_content` projected onto PO-1's fields: the PO-2 fields above are dropped by name, at any depth;
-    a class listed in PO1_FIELDS must have exactly its PO-1 fields plus its named PO-2 fields. Test helper only."""
+    """`observation_content` projected onto PO-1's fields: the PO-2 fields above are dropped by name, at any depth.
+    Every dataclass must be a contract class of PO1_FIELDS whose fields are exactly its PO-1 fields with its named
+    PO-2 fields interleaved as declared; anything else raises TypeError. Test helper only."""
     if isinstance(value, ObservationOperation):
         return _OPERATION
     if dataclasses.is_dataclass(value):
-        name = type(value).__name__
+        cls = type(value)
+        name = cls.__name__
+        if cls.__module__ != _CONTRACTS_MODULE or name not in PO1_FIELDS:
+            raise TypeError(f'Unexpected dataclass {cls.__module__}.{name} in a PO-1 projection')
         names = tuple(field.name for field in dataclasses.fields(value))
-        dropped = PO2_FIELDS.get(name, frozenset())
+        dropped = PO2_FIELDS.get(name, ())
         kept = tuple(field for field in names if field not in dropped)
-        if name in PO1_FIELDS and (kept != PO1_FIELDS[name] or set(names) - set(kept) != dropped):
+        if kept != PO1_FIELDS[name] or tuple(field for field in names if field in dropped) != dropped:
             raise TypeError(f'Unexpected fields on {name}: {names}')
-        if name not in PO1_FIELDS and dropped:
-            raise TypeError(f'Unexpected PO-2 class {name}')
         return (name,) + tuple((field, po1_content(getattr(value, field))) for field in kept)
     if isinstance(value, tuple):
         return tuple(po1_content(item) for item in value)

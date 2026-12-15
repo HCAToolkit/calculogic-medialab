@@ -319,8 +319,6 @@ class ReviewReferenceTests(unittest.TestCase):
                                                   min_pts.coordinate, packets_ref)),
             ('packets', Quantity.MIN_PTS, Unknown(Quantity.MIN_PTS, UnknownReason.INSUFFICIENT_RECORDS,
                                                   pass_ref=packets_ref)),
-            ('packets', Quantity.MIN_PTS, dataclasses.replace(min_pts, coordinate=dataclasses.replace(
-                min_pts.coordinate, system=CoordinateSystem.CONTAINER_NATIVE))),
             ('packets', Quantity.PACKET_COUNT, Unknown(Quantity.PACKET_COUNT, UnknownReason.FAILED,
                                                        pass_ref=packets_ref)),  # alone, with measured siblings
             ('packets', Quantity.PACKET_COUNT, dataclasses.replace(count, value=count.value + 1)),
@@ -329,6 +327,9 @@ class ReviewReferenceTests(unittest.TestCase):
             with self.subTest(group=group, value=value):
                 with self.assertRaises(ObservationError):
                     self.replace_values(group, quantity, value)
+        with self.assertRaises(ObservationError):  # a packet position relabeled native: rejected at construction
+            dataclasses.replace(min_pts, coordinate=dataclasses.replace(
+                min_pts.coordinate, system=CoordinateSystem.CONTAINER_NATIVE))
         with self.assertRaises(ObservationError):  # a packet position that is not the inferred end
             Inferred(Quantity.MIN_PTS, min_pts.value, InferenceMethod.MAX_PTS_PLUS_DURATION,
                      self.video.get(Quantity.MAX_OBSERVED_PACKET_END).inputs, min_pts.qualification,
@@ -419,8 +420,10 @@ class ComparisonTests(unittest.TestCase):
         o = two_stream_observations()
         video = o.stream(0)
         min_pts = video.get(Quantity.MIN_PTS)
-        decoded = dataclasses.replace(min_pts, coordinate=dataclasses.replace(
-            min_pts.coordinate, system=CoordinateSystem.DECODED_PRESENTATION))
+        with self.assertRaises(ObservationError):  # a packet position cannot be relabeled decoded (PO2-I2)
+            dataclasses.replace(min_pts, coordinate=dataclasses.replace(
+                min_pts.coordinate, system=CoordinateSystem.DECODED_PRESENTATION))
+        decoded = decoded_observations(operation=o.operation).stream(0).get(Quantity.MIN_PRESENTED_PTS)
         with self.assertRaisesRegex(ObservationError, 'coordinate systems'):
             compare_positions(min_pts, decoded)
         for other in (video.get(Quantity.PACKET_COUNT), video.get(Quantity.TIME_BASE), video.get(Quantity.R_FRAME_RATE),
@@ -681,12 +684,11 @@ class DecodedStreamInvariantTests(unittest.TestCase):
 
     def test_positions_are_on_the_streams_decoded_coordinate(self):
         position = self.audio.get(Q.MIN_PRESENTED_PTS)
-        packet_coordinate = self.audio.get(Q.MIN_PTS).coordinate
-        self.rejects(self.audio, 'decoded presentation', decoded=replace_values(
-            self.audio, dataclasses.replace(position, coordinate=packet_coordinate)))
-        video_end = self.video.get(Q.MAX_PRESENTED_END)
-        self.rejects(self.video, 'decoded presentation', decoded=replace_values(self.video, dataclasses.replace(
-            video_end, coordinate=self.video.get(Q.MAX_OBSERVED_PACKET_END).coordinate)))
+        packet = self.audio.get(Q.MIN_PTS)  # a packets-pass value on its own timeline, under a decoded quantity
+        relabeled = Measured(Q.MIN_PRESENTED_PTS, packet.value, packet.pass_ref, packet.qualification,
+                             packet.coordinate)
+        # The value-level pass check (PO2-I2) and the stream's timeline check both reject it; whichever runs first.
+        self.rejects(self.audio, None, decoded=replace_values(self.audio, relabeled))
         self.rejects(self.video, 'another stream', decoded=replace_values(
             self.video, dataclasses.replace(self.video.get(Q.MIN_PRESENTED_PTS), coordinate=position.coordinate)))
 
@@ -964,6 +966,116 @@ class DecodedContentTests(unittest.TestCase):
         first, second = decoded_observations(), decoded_observations()
         self.assertNotEqual(first, second)
         self.assertEqual(observation_content(first), observation_content(second))
+
+
+
+class ReviewCoordinateConsistencyTests(unittest.TestCase):
+    """PO2-I2: a position's coordinate system is its supplying pass's, checked on the value itself, so relabeling
+    cannot reach a comparison without any stream observation."""
+
+    def setUp(self):
+        self.o = decoded_observations()
+        video = self.o.stream(0)
+        self.packet_min, self.packet_end = video.get(Q.MIN_PTS), video.get(Q.MAX_OBSERVED_PACKET_END)
+        self.decoded_min, self.decoded_end = video.get(Q.MIN_PRESENTED_PTS), video.get(Q.MAX_PRESENTED_END)
+
+    def relabel(self, value, system):
+        return dataclasses.replace(value, coordinate=dataclasses.replace(value.coordinate, system=system))
+
+    def test_relabeling_in_either_direction_or_to_native_is_rejected(self):
+        cases = [(value, system) for value in (self.packet_min, self.packet_end)
+                 for system in (CoordinateSystem.DECODED_PRESENTATION, CoordinateSystem.CONTAINER_NATIVE)]
+        cases += [(value, system) for value in (self.decoded_min, self.decoded_end)
+                  for system in (CoordinateSystem.DEMUXED_PACKET, CoordinateSystem.CONTAINER_NATIVE)]
+        for value, system in cases:
+            with self.subTest(quantity=value.quantity.label, system=system.value):
+                with self.assertRaisesRegex(ObservationError, 'cannot be on the'):
+                    self.relabel(value, system)
+
+    def test_the_reviews_example_cannot_reach_a_comparison(self):
+        with self.assertRaises(ObservationError):
+            dataclasses.replace(self.decoded_end, coordinate=self.packet_min.coordinate)
+
+    def test_unknown_positions_keep_their_pass_and_system_together(self):
+        with self.assertRaises(ObservationError):
+            Unknown(Q.MIN_PTS, UnknownReason.FAILED, self.decoded_min.coordinate, self.packet_min.pass_ref)
+        with self.assertRaises(ObservationError):  # the metadata pass populates no coordinate system
+            Unknown(Q.MIN_PTS, UnknownReason.FAILED, self.packet_min.coordinate,
+                    PassRef(self.o.operation, PassKind.METADATA))
+        Unknown(Q.MIN_PTS, UnknownReason.FAILED, self.packet_min.coordinate, self.packet_min.pass_ref)
+
+    def test_valid_comparisons_are_unchanged(self):
+        self.assertEqual(position_difference(self.packet_end, self.packet_min), Fraction(33, 1000))
+        self.assertEqual(position_difference(self.decoded_end, self.decoded_min), Fraction(1, 10))
+        with self.assertRaisesRegex(ObservationError, 'coordinate systems'):
+            positions_equal(self.packet_min, self.decoded_min)
+
+
+class ReviewConstructionInvariantTests(unittest.TestCase):
+    """PO2-I3: continuity availability against the retained qualification, and bounded stream specifiers."""
+
+    def breaks_like(self, audio, value):
+        tested = audio.get(Q.CONTINUITY_TESTED_BOUNDARIES)
+        return Measured(Q.CONTINUITY_BREAKS, value, tested.pass_ref, tested.qualification)
+
+    def test_measured_breaks_contradicting_boundary_inputs_unavailable(self):
+        audio = decoded_observations(sample_rate=None).stream(1)
+        tested = audio.get(Q.CONTINUITY_TESTED_BOUNDARIES)
+        self.assertIn((SkipReason.BOUNDARY_INPUTS_UNAVAILABLE, 4), tested.qualification.skip_reasons)
+        with self.assertRaisesRegex(ObservationError, 'eligible boundary was left untested'):
+            dataclasses.replace(audio, decoded=replace_values(audio, self.breaks_like(audio, 0)))
+
+    def test_input_unavailable_breaks_need_an_eligible_untested_boundary(self):
+        o = decoded_observations(sample_rate=None)
+        lines_without_samples = observe_decoded(
+            metadata_json(stream(0), stream(1, 'audio', 'aac', sample_rate=None, channels=2)),
+            [line for pts in (0, 21) for line in frame(1, pts)], DecodeSelection.ALL)[0]
+        audio = lines_without_samples.stream(1)
+        self.assertEqual(audio.get(Q.CONTINUITY_BREAKS).value, 0)
+        unavailable = o.stream(1).get(Q.CONTINUITY_BREAKS)
+        with self.assertRaisesRegex(ObservationError, 'only when an eligible boundary'):
+            dataclasses.replace(audio, decoded=replace_values(audio, dataclasses.replace(
+                unavailable, pass_ref=audio.get(Q.CONTINUITY_BREAKS).pass_ref,
+                missing_inputs=((audio.stream, Q.SAMPLE_RATE),))))
+
+    def test_boundary_inputs_unavailable_needs_an_unknown_input(self):
+        audio = decoded_observations().stream(1)
+        tested = audio.get(Q.CONTINUITY_TESTED_BOUNDARIES)
+        q = tested.qualification
+        claimed = dataclasses.replace(q, skip_reasons=q.skip_reasons + ((SkipReason.BOUNDARY_INPUTS_UNAVAILABLE, 1),))
+        with self.assertRaisesRegex(ObservationError, 'needs an unknown'):
+            dataclasses.replace(audio, decoded=replace_values(audio, dataclasses.replace(
+                tested, qualification=claimed)))
+
+    def test_stream_specifiers_are_bounded_per_pass(self):
+        metadata, packets_, decoded_ = decoded_observations(DecodeSelection.AUDIO_ONLY).provenance.passes
+        self.assertEqual([p.stream_specifier for p in (metadata, packets_, decoded_)], [None, None, 'a'])
+        for selection, specifier in ((metadata, 'a'), (packets_, 'a'), (decoded_, 'v'), (decoded_, 'a:0')):
+            with self.subTest(kind=selection.kind.value, specifier=specifier):
+                with self.assertRaises(ObservationError):
+                    dataclasses.replace(selection, stream_specifier=specifier)
+        self.assertIsNone(dataclasses.replace(decoded_, stream_specifier=None).stream_specifier)
+
+
+class ReviewProjectionTests(unittest.TestCase):
+    """PO2-I4: po1_content accepts only the PO-1 contract classes with their PO-1 and named PO-2 fields."""
+
+    def test_unknown_dataclasses_and_fields_cannot_enter_the_projection(self):
+        from observation_support import po1_content
+        o = two_stream_observations()
+        po1_content(o)
+        foreign = dataclasses.make_dataclass('Ticks', [('value', int), ('time_base', object)])
+        with self.assertRaisesRegex(TypeError, 'Unexpected dataclass'):
+            po1_content((foreign(1, None),))
+        widened = dataclasses.make_dataclass('Ticks', [('value', int), ('time_base', object), ('extra', int)])
+        widened.__module__ = 'calculogic_medialab.media_observations'
+        with self.assertRaisesRegex(TypeError, 'Unexpected fields on Ticks'):
+            po1_content((widened(1, None, 2),))
+        end = decoded_observations().stream(1).get(Q.MAX_PRESENTED_END)
+        with self.assertRaisesRegex(TypeError, 'Unexpected dataclass'):  # a PO-2 class is not PO-1 content
+            po1_content((end.value,))
+        with self.assertRaisesRegex(TypeError, 'Unexpected dataclass'):
+            po1_content(end.inputs)
 
 
 if __name__ == '__main__':

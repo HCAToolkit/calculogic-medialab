@@ -584,9 +584,9 @@ def skips(value):
     return dict(value.qualification.skip_reasons)
 
 
-def read_records(lines):
+def read_records(lines, subtitle_sections_allowed=True):
     records = []
-    reader = FrameReader(records.append)
+    reader = FrameReader(records.append, subtitle_sections_allowed=subtitle_sections_allowed)
     for line in lines:
         if not reader.feed(line):
             break
@@ -918,13 +918,13 @@ class FrameGrammarTests(unittest.TestCase):
         self.assertEqual((len(records), reader.incomplete_record_discarded), (1, True))
 
     def test_an_over_long_line_stops_the_pass(self):
-        reader = FrameReader(lambda record: None)
+        reader = FrameReader(lambda record: None, subtitle_sections_allowed=True)
         reader.feed(b'[FRAME]')
         reader.line_too_long()
         self.assertEqual((reader.stopped, reader.incomplete_record_discarded), (StopReason.LINE_TOO_LONG, True))
 
     def test_nested_and_subtitle_sections_leave_retained_state_unchanged(self):
-        reader = FrameReader(lambda record: None)
+        reader = FrameReader(lambda record: None, subtitle_sections_allowed=True)
         for line in (b'[FRAME]', b'stream_index=0', b'pts=1'):
             reader.feed(line)
 
@@ -995,6 +995,27 @@ class DecodedBoundedStateTests(unittest.TestCase):
         s = decoded_pass.aggregator._streams[1]
         self.assertEqual(len(s.examples), 3)
         self.assertGreater(s.breaks, 3)
+
+
+
+class ReviewSubtitleSelectionTests(unittest.TestCase):
+    """PO2-I1: under audio_only a [SUBTITLE] section is malformed structure, stopped by the reader."""
+
+    def test_the_reader_stops_on_a_subtitle_section_it_does_not_allow(self):
+        reader, records = read_records(frame(0, 1, 1) + subtitle() + frame(0, 2, 1), subtitle_sections_allowed=False)
+        self.assertIs(reader.stopped, StopReason.MALFORMED_STRUCTURE)
+        self.assertEqual(([r.pts for r in records], reader.subtitle_sections), ([1], 0))
+        self.assertFalse(reader.incomplete_record_discarded)
+
+    def test_the_decoded_pass_allows_subtitle_sections_only_under_all(self):
+        lines = audio_frames([0, 21]) + subtitle() + audio_frames([43])
+        o = decoded([aac()], lines, AUDIO)  # returns: no construction error
+        self.assertIs(o.decoded_execution.stopped, StopReason.MALFORMED_STRUCTURE)
+        self.assertFalse(o.decoded_execution.completed)
+        self.assertEqual((o.decoded_coverage.subtitle_sections, o.stream(0).get(Q.FRAME_COUNT).value), (0, 2))
+        o = decoded([aac()], lines, ALL)
+        self.assertTrue(o.decoded_execution.completed)
+        self.assertEqual((o.decoded_coverage.subtitle_sections, o.stream(0).get(Q.FRAME_COUNT).value), (1, 3))
 
 
 if __name__ == '__main__':

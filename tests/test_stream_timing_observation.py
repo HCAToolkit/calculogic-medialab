@@ -21,8 +21,9 @@ from unittest import mock
 from calculogic_medialab import ffprobe_timing, media
 from calculogic_medialab.identity import EvidenceOutcome
 from calculogic_medialab.media_observations import (
-    DecodedInclusion, DecodeSelection, InferenceMethod, Inferred, Measured, ObservationError, ObservationResult,
-    PassKind, Quantity, RationalTicks, Reported, StopReason, StreamTimingObservations, UnknownReason)
+    ContinuityExample, DecodedInclusion, DecodeSelection, InferenceMethod, Inferred, Measured, ObservationError,
+    ObservationOperation, ObservationResult, PassKind, PassSelection, Quantity, RationalTicks, Reported, StopReason,
+    StreamTimingObservations, UnknownReason)
 from observation_support import (
     all_text, frame, metadata_json, observation_content, packet, packets, po1_content, stream, subtitle)
 
@@ -758,6 +759,82 @@ class RealFixtureTests(unittest.TestCase):
         self.assertEqual(before, after)
         self.assertIs(result.observations.evidence_outcome, EvidenceOutcome.MATCH)
 
+
+
+class ReviewDecodedSubtitleTests(FakeProviderTestCase):
+    """PO2-I1: unexpected subtitle output under audio_only is a provider failure that returns a result."""
+
+    def test_subtitle_section_under_audio_only_stops_the_pass_and_returns(self):
+        # A complete, well-formed subtitle section, so only the selection rule can stop the pass. With finite output
+        # the defect was an ObservationError from set construction at the end of the pass; with endless output the
+        # reader kept reading and the pass never ended. Both now stop at the section and return a result.
+        stdout = lines_text(frame(1, -21, nb_samples=1024) + frame(1, 0, nb_samples=1024)
+                            + subtitle('text=1') + frame(1, 21, nb_samples=1024))
+        endless = {'template': FRAME_TEMPLATE, 'forever': True, 'stderr_every': 1}
+        for name, frames_ in (('finite', {'stdout': stdout}), ('endless', {'stdout': stdout, 'repeat': endless})):
+            with self.subTest(output=name):
+                processes, real_start = [], media._start
+
+                def start(selection, path):
+                    process = real_start(selection, path)
+                    processes.append(process)
+                    return process
+                with mock.patch.object(media, '_start', start):
+                    result = self.run_scenario(frames_=frames_, decode=AUDIO)
+                self.assertIsInstance(result, ObservationResult)
+                o = result.observations
+                self.assertIs(o.decoded_execution.stopped, StopReason.MALFORMED_STRUCTURE)
+                self.assertFalse(o.decoded_execution.completed)
+                self.assertEqual(o.decoded_coverage.subtitle_sections, 0)
+                self.assertEqual(o.stream(1).get(Q.FRAME_COUNT).value, 2)
+                self.assertEqual(o.stream(1).get(Q.FIRST_PRESENTED_PTS).value.seconds, Fraction(-21, 1000))
+                self.assertTrue(o.metadata_execution.completed and o.packet_execution.completed)
+                self.assertEqual(o.stream(0).get(Q.PACKET_COUNT).value, 2)
+                self.assertEqual(len(processes), 3)
+                self.assertTrue(all(process.returncode is not None for process in processes))
+                self.assertFalse([t for t in threading.enumerate()
+                                  if t.name == 'ffprobe-stderr-counter' and t.is_alive()])
+
+
+class ReviewDecodedBoundaryErrorTests(FakeProviderTestCase):
+    """PO2-I5 (criterion 9): errors raised at the decoded boundary carry no identifying text and no exception of
+    their own (PO1-R4)."""
+
+    def assert_clean(self, call):
+        with self.assertRaises(ObservationError) as caught:
+            call()
+        self.assert_clean_failure(caught.exception)  # message, arguments, no cause and no context
+        try:
+            raise LookupError('the caller\'s own exception')
+        except LookupError as active:
+            caller = active
+            with self.assertRaises(ObservationError) as caught:
+                call()
+        # Inside the caller's handler only the caller's own active exception is linked.
+        self.assertIs(caught.exception.__context__, caller)
+        self.assertIsNone(caller.__context__)
+        self.assertIsNone(caught.exception.__cause__)
+
+    def test_an_invalid_decode_argument(self):
+        with mock.patch.object(media, '_start') as start:
+            self.assert_clean(lambda: media.observe_stream_timing(self.source, decode=SECRET))
+        start.assert_not_called()  # rejected before any pass
+
+    def test_a_decoded_pass_without_a_decoding_selection(self):
+        operation = ObservationOperation.new()
+        interpreted = ffprobe_timing.interpret_metadata(VIDEO_AUDIO.encode(), operation)
+        self.assert_clean(lambda: ffprobe_timing.DecodedPass(interpreted, SECRET))
+        self.assert_clean(lambda: ffprobe_timing.DecodedPass(interpreted, DecodeSelection.OFF))
+
+    def test_feeding_a_finished_reader(self):
+        reader = ffprobe_timing.FrameReader(lambda record: None, subtitle_sections_allowed=False)
+        reader.end_of_output()
+        self.assert_clean(lambda: reader.feed(SECRET.encode()))
+
+    def test_contract_values_built_from_provider_text(self):
+        for call in (lambda: RationalTicks(SECRET, None), lambda: ContinuityExample(0, SECRET, SECRET),
+                     lambda: PassSelection(PassKind.DECODED, 'default', 'frame=pts', SECRET)):
+            self.assert_clean(call)
 
 if __name__ == '__main__':
     unittest.main()

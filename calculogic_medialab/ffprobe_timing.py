@@ -769,8 +769,11 @@ class FrameReader:
     table), the open record's owned fields and the counters below, however many sections or subtitle events occur.
     """
 
-    def __init__(self, consume):
+    def __init__(self, consume, *, subtitle_sections_allowed):
         self._consume = consume
+        # FFprobe writes [SUBTITLE] sections only when subtitle streams are decoded (`all`); under audio_only one is
+        # unexpected output, a structural failure of the pass (PO2-I1).
+        self._subtitle_sections_allowed = subtitle_sections_allowed
         self._path = []
         self._next_ordinal = 0
         self._ordinal = None
@@ -814,6 +817,8 @@ class FrameReader:
 
     def _open(self, name):
         if name not in _FRAME_SECTIONS or _FRAME_SECTIONS[name] != (self._path[-1] if self._path else None):
+            return self._stop(StopReason.MALFORMED_STRUCTURE)
+        if name == b'SUBTITLE' and not self._subtitle_sections_allowed:
             return self._stop(StopReason.MALFORMED_STRUCTURE)
         self._path.append(name)
         if name == b'FRAME':
@@ -1120,7 +1125,8 @@ class DecodedPass:
                 usable = isinstance(sample_rate, Reported) and isinstance(time_base, TimeBase)
                 included[index] = (audio, 1 / (sample_rate.value * time_base.value) if audio and usable else None)
         self.aggregator = DecodedAggregator(metadata.indexes, included)
-        self.reader = FrameReader(self.aggregator.add)
+        self.reader = FrameReader(self.aggregator.add,
+                                  subtitle_sections_allowed=selection is DecodeSelection.ALL)
 
     def coverage(self, operation):
         a, r = self.aggregator, self.reader

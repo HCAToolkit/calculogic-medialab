@@ -351,6 +351,8 @@ class Unknown:
         if self.coordinate is not None and self.pass_ref is not None and \
                 self.coordinate.operation != self.pass_ref.operation:
             _fail(f'{self.quantity.label} has a coordinate and a pass of different operations')
+        if self.pass_ref is not None:
+            _check_pass_coordinate(self.quantity, self.coordinate, self.pass_ref)
         self._check_missing_inputs()
 
     def _check_missing_inputs(self):
@@ -466,6 +468,22 @@ def _check_value(quantity, value, *, reported, inferred=False):
         _fail(f'Value does not satisfy the {kind.value} kind of {quantity.label}')
 
 
+# The one populated coordinate system of each pass that supplies positions (PO2-I2). The metadata pass supplies no
+# coordinate, and `container_native` is vocabulary only: no pass may place a value on it.
+_PASS_COORDINATE_SYSTEMS = {PassKind.PACKETS: CoordinateSystem.DEMUXED_PACKET,
+                            PassKind.DECODED: CoordinateSystem.DECODED_PRESENTATION}
+
+
+def _check_pass_coordinate(quantity, coordinate, pass_ref):
+    """A position's coordinate system is the one its supplying pass populates, so relabeling cannot move a value
+    to another timeline, even outside a stream observation."""
+    if coordinate is None or pass_ref is None:
+        return
+    if coordinate.system is not _PASS_COORDINATE_SYSTEMS.get(pass_ref.kind):
+        _fail(f'{quantity.label} from the {pass_ref.kind.value} pass cannot be on the '
+              f'{coordinate.system.value} timeline')
+
+
 def _check_coordinate(quantity, coordinate, *, required):
     if coordinate is not None and not isinstance(coordinate, CoordinateRef):
         _fail(f'Expected a CoordinateRef or None for {quantity.label}')
@@ -547,6 +565,7 @@ class Measured:
             _fail('A measured value and its qualification name different passes')
         if self.coordinate is not None and self.coordinate.operation != self.pass_ref.operation:
             _fail(f'{self.quantity.label} has a coordinate and a pass of different operations')
+        _check_pass_coordinate(self.quantity, self.coordinate, self.pass_ref)
 
 
 @dataclass(frozen=True)
@@ -649,6 +668,7 @@ class Inferred:
         operation = self.qualification.pass_ref.operation
         if self.coordinate is not None and self.coordinate.operation != operation:
             _fail(f'{self.quantity.label} has a coordinate and a qualification of different operations')
+        _check_pass_coordinate(self.quantity, self.coordinate, self.qualification.pass_ref)
         for item in inputs:
             if isinstance(item, _RECORD_EVIDENCE):
                 if item.operation != operation:
@@ -1013,6 +1033,14 @@ class StreamObservation:
                 _fail(f'{value.quantity.label} counts contributing frames other than the tested boundaries')
         if missing and tested.value:
             _fail('No boundary is tested without a usable sample_rate and time_base')
+        # The retained qualification records eligible boundaries left untested for unknown inputs (PO2-I3).
+        inputs_unavailable = dict(tested.qualification.skip_reasons).get(SkipReason.BOUNDARY_INPUTS_UNAVAILABLE, 0)
+        if inputs_unavailable and not missing:
+            _fail('boundary_inputs_unavailable needs an unknown sample_rate or time_base')
+        if isinstance(breaks, Measured) and inputs_unavailable:
+            _fail('continuity_breaks is input_unavailable when an eligible boundary was left untested')
+        if isinstance(breaks, Unknown) and not inputs_unavailable:
+            _fail('continuity_breaks is input_unavailable only when an eligible boundary was left untested')
         expected = 0
         if isinstance(breaks, Measured):
             if breaks.value > tested.value:
@@ -1206,8 +1234,9 @@ class PassSelection:
         _member(self.kind, PassKind, 'a pass kind')
         _text(self.writer, 'a writer name')
         _text(self.entries, 'an entry selection')
-        if self.stream_specifier is not None:
-            _text(self.stream_specifier, 'a stream specifier')
+        # Bounded (PO2-I3): only a decoded pass selects streams, and only audio ('a', for audio_only).
+        if self.stream_specifier is not None and (self.kind is not PassKind.DECODED or self.stream_specifier != 'a'):
+            _fail('Expected no stream specifier, or a for an audio-only decoded pass')
 
 
 @dataclass(frozen=True)
