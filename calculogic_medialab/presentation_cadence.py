@@ -16,7 +16,8 @@ from enum import Enum
 from .media_observations import (
     CADENCE_QUANTITIES, GRID_INPUTS, GRID_QUANTITIES, MAX_GRID_EXAMPLES_PER_KIND, MAX_STEP_TABLE_ENTRIES, GridAnchor, GridExample,
     GridExampleKind, GridRateSource, GridTest, Measured, ObservationError, PassKind, PassRef, PresentedStepCount,
-    Qualification, Quantity, RationalTickLength, Reported, SkipReason, Ticks, TimeBase, Unknown, UnknownReason)
+    Qualification, Quantity, RationalTickLength, Reported, SkipReason, StreamTimingObservations, Ticks, TimeBase,
+    Unknown, UnknownReason)
 from .temporal import TickGrid
 
 
@@ -338,6 +339,8 @@ _DEPARTURE_COUNTS = ((GridDeparture.SKIPPED_POINTS, Quantity.GRID_SKIP_STEPS),
 def assess_grid(observations, stream_index, grid_test):
     """Assess one grid test of one stream from stored values only. `grid_test` must be the very object held in that
     stream's grid_tests: structurally equal grid tests of other streams are not members."""
+    if not isinstance(observations, StreamTimingObservations):
+        _fail('Expected a StreamTimingObservations set')
     stream = next((s for s in observations.streams if s.stream.index == stream_index), None)
     if stream is None:
         _fail('The stream is not in the observation set')

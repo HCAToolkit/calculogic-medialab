@@ -7,6 +7,7 @@ directly on the accumulator.
 import sys
 import unittest
 from fractions import Fraction as F
+from calculogic_medialab import media_observations as contracts
 from calculogic_medialab.media_observations import (
     DecodeSelection, GridExampleKind as K, GridRateSource, ObservationError, PassKind, PassRef,
     Quantity as Q, Reported, SkipReason as S, TimeBase, Unknown, UnknownReason as U, JSON_INTEGER, ObservationOperation)
@@ -395,3 +396,33 @@ class AccumulatorTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BoundaryErrorPrivacyTests(unittest.TestCase):
+    """Criterion 9: errors at the new boundaries are ObservationError with fixed text, never the rejected value,
+    a cause or a context (PO1-R4, as PO2-I5)."""
+
+    def test_rejected_values_are_not_quoted(self):
+        secret = 'jdoe-private-diary'
+        tb = TimeBase(F(1, 1000))
+        accumulator = AccumulatorTests().accumulator()
+        observations = observe_video([0, 33, 67])[0]
+        cases = {
+            'RationalTickLength': lambda: contracts.RationalTickLength(secret, tb),
+            'PresentedStepCount': lambda: contracts.PresentedStepCount(secret, 1),
+            'GridExample': lambda: contracts.GridExample(secret, 1, contracts.Ticks(1, tb), 1, F(0), 0),
+            'GridTest': lambda: contracts.GridTest(secret, contracts.GridAnchor.FIRST_PRESENTED_PTS, ()),
+            'add': lambda: accumulator.add(0, secret),
+            'assess_grid observations': lambda: assess_grid(secret, 0, None),
+            'assess_grid stream': lambda: assess_grid(observations, secret, None),
+            'assess_grid grid test': lambda: assess_grid(observations, 0, secret),
+        }
+        for name, call in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(ObservationError) as caught:
+                    call()
+                self.assertNotIn(secret, str(caught.exception))
+                self.assertNotIn(secret, repr(caught.exception))
+                self.assertEqual(len(caught.exception.args), 1)
+                self.assertIsNone(caught.exception.__cause__)
+                self.assertTrue(caught.exception.__suppress_context__ or caught.exception.__context__ is None)
