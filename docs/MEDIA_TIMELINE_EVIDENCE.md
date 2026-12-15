@@ -809,7 +809,7 @@ Observations:
 
 ### 12.6 PO-3: implementation results
 
-Produced by the PO-3 implementation at commit `68b21a3`; later commits change documentation and tests (one read-only test is split in two) and add one argument check to `assess_grid`, which no observation holds. The suite and the cross-version report were rerun at the final commit with the same results. For each FFprobe version (6.1.1, 7.1.1, 9.1) and each Python version (3.11.18, 3.12.3, 3.13.18), a report script, given in the PO-3 pull request description, ran four steps:
+Produced by the PO-3 implementation at commit `68b21a3`; later commits change documentation and tests (one read-only test is split in two) add one argument check to `assess_grid`, which no observation holds, and apply the construction corrections of the PR #36 review (below), which reject only constructions the producer never makes. The suite and the cross-version report were rerun at the final commit with the same results. For each FFprobe version (6.1.1, 7.1.1, 9.1) and each Python version (3.11.18, 3.12.3, 3.13.18), a report script, given in the PO-3 pull request description, ran four steps:
 - it observed F1–F6 and O1 with decoding off and hashed their PO-1 projections (`po1_content`);
 - it observed F1–F6, O1 and S1 under `audio_only` and `all` and hashed their PO-2 projections (`po2_content`) and their full content (`observation_content`, operation identity excluded);
 - it printed every PO-3 value, step table, example and `assess_grid` result for F1, F5, F6, S1 and G1–G8 under `all`;
@@ -864,7 +864,7 @@ The difference is within the run-to-run variation. Measured alone over the same 
 These figures agree with the drafting estimate of 12.5. Video decoding remains the cost of `decode=all`.
 
 **Full matrix (criterion 14).**
-- The suite, 500 tests at `68b21a3` and 502 at the final commit, passed on Python 3.11, 3.12 and 3.13, with and without `-W error`. One test was skipped on each: one of the two version-conditional loop-diagnostic tests of `test_source_resolution.py`, as on main.
+- The suite, 500 tests at `68b21a3` and 510 at the final commit, passed on Python 3.11, 3.12 and 3.13, with and without `-W error`. One test was skipped on each: one of the two version-conditional loop-diagnostic tests of `test_source_resolution.py`, as on main.
 - The real-fixture tests passed on FFprobe 6.1.1, 7.1.1 and 9.1, with FFmpeg of the same version generating the fixtures; the 7.1.1 run skips one subtest, as above.
 - pyflakes reports only its two findings on main.
 
@@ -873,6 +873,14 @@ These figures agree with the drafting estimate of 12.5. Video decoding remains t
 - `TickGrid` also exposes its scaled integer form (`locate_scaled`, `scale`, `residual_of`), which the accumulator uses to keep residuals as integers;
 - the accumulator derives its frame population from the pts it receives, and construction checks that it equals PO-2's `tested_presented_pts_pairs` qualification;
 - a stream-level check that duplicated the value-level rejection of `Unknown(input_unavailable)` for cadence values was removed as unreachable.
+
+**Review corrections (PR #36, PO3-I1 to PO3-I4).** The independent review found four construction gaps, none in the produced values:
+- PO3-I1: `StreamObservation` now checks the containers and element types of the three PO-3 fields before any check reads them.
+- PO3-I2: the value boundary accepts `RationalTickLength` only in a measured `grid_max_abs_residual`, and every stored cadence and grid value, `Unknown` included, names the decoded pass.
+- PO3-I3: construction enforces four identities that follow from retained values. Tested steps are at most the usable timestamps minus one; the step qualification has exactly one `first_frame` skip when frames exist; steps outside the table need a full table; the non-increasing steps lie between the table's non-increasing steps and that plus the steps outside it.
+- PO3-I4: `TickGrid.residual_of` requires an `int`, with fixed text.
+
+The regression tests were committed before the corrections. Against the reviewed code they give 10 failures and 12 errors, and with the corrections they pass. The producer did not change, and the PO-1 and PO-2 digests, the full-schema digests and every PO-3 value above are unchanged.
 
 ### 12.7 Limits
 
