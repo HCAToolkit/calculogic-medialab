@@ -10,7 +10,7 @@
 - **Probe revision 3.** The review of revision 2 (commit `5919740`) found two more method defects: the window budget was per stream instead of per recording, and native comparisons did not account for failed or incomplete passes. Section 7.2 lists them and their corrections. F1–F6 were probed again; every measured value was unchanged. R1 was collected with revision 2 and stays valid (section 7.2).
 - **Revision 4 and review corrections.** The review of the PR at `553743d` found that the alignment summary lost the sign of the audio–video offset, that F2 and F5 were missing from the candidate table, that the follow-ups had no bounded scope, that R1's collection was credited to the wrong command, and that window excerpts did not say when the capture had lost records. Section 7.3 lists the corrections. F1–F6 were probed again with revision 4: no measured value and no shown record changed.
 
-- **Cross-version provider observations (section 12).** Added by the provider-observation slices PO-1 ([#29](https://github.com/HCAToolkit/calculogic-medialab/issues/29)) and PO-2 ([#33](https://github.com/HCAToolkit/calculogic-medialab/issues/33)), not by S6. They record what changed in Media Lab's observations when only the FFprobe version changed.
+- **Cross-version provider observations (section 12).** Added by the provider-observation slices PO-1 ([#29](https://github.com/HCAToolkit/calculogic-medialab/issues/29)) PO-2 ([#33](https://github.com/HCAToolkit/calculogic-medialab/issues/33)) and PO-3 ([#35](https://github.com/HCAToolkit/calculogic-medialab/issues/35)), not by S6. They record what changed in Media Lab's observations when only the FFprobe version changed.
 
 Sections 2–6 were measured on FFmpeg's own muxers. They describe FFmpeg 6.1.1 behavior on synthetic input, not OBS behavior. OBS evidence is in section 9 (R1), measured on the owner's computer with a different ffprobe version (9.1).
 
@@ -586,9 +586,9 @@ Recommendations are labeled as such. None is a decision, and every deferred deci
 - Whether OBS's own remux (R3, optional) behaves like FFmpeg's `-c copy` remux (F6).
 - Python 3.10 and macOS: not tested. The probe was tested on Python 3.11, 3.12 and 3.13 on Linux, and revision 2 ran on Windows 11 with Python 3.13.13 through a simplified hash-pinned command (section 9.1). The section 8 block, including its automatic name check, has been tested only with PowerShell 7.4 on Linux.
 
-## 12. Cross-version provider observations (PO-1, PO-2)
+## 12. Cross-version provider observations (PO-1, PO-2, PO-3)
 
-This section records Media Lab's own provider observations (`media.observe_stream_timing`) of the same fixtures under three FFprobe versions. It was added by PO-1 ([#29](https://github.com/HCAToolkit/calculogic-medialab/issues/29), merged in [#30](https://github.com/HCAToolkit/calculogic-medialab/pull/30)) and PO-2 ([#33](https://github.com/HCAToolkit/calculogic-medialab/issues/33)). Like the rest of this document it decides nothing.
+This section records Media Lab's own provider observations (`media.observe_stream_timing`) of the same fixtures under three FFprobe versions. It was added by PO-1 ([#29](https://github.com/HCAToolkit/calculogic-medialab/issues/29), merged in [#30](https://github.com/HCAToolkit/calculogic-medialab/pull/30)) PO-2 ([#33](https://github.com/HCAToolkit/calculogic-medialab/issues/33), merged in [#34](https://github.com/HCAToolkit/calculogic-medialab/pull/34)) and PO-3 ([#35](https://github.com/HCAToolkit/calculogic-medialab/issues/35)). Like the rest of this document it decides nothing.
 
 **Wording rule.** Each finding states what changed when only the FFprobe version changed and the fixture file stayed the same. It does not claim which demuxer, decoder or other internal change caused the difference.
 
@@ -719,7 +719,172 @@ These results confirm the drafting observations in 12.3 for the frame counts, sa
 
 Under `tracemalloc` the wall times were 6.58 s, 14.39 s and 94.85 s. Video decoding dominates the cost of `all`, as 12.3 found on the 60-second file; Python memory stays near 100 KiB in every mode. Ultrafast synthetic content is not representative of OBS encodes.
 
-### 12.5 Limits
+### 12.5 PO-3: drafting observations (preliminary, not acceptance evidence)
+
+Collected while the PO-3 specification ([#35](https://github.com/HCAToolkit/calculogic-medialab/issues/35), revision 4) was drafted, with plain `ffprobe -show_entries frame=pts` calls and a research script that applies the specification's definitions, not with Media Lab's code. They showed that the specification fits real output. The implementation's own results are in 12.6 and supersede these where the two differ.
+
+**What PO-3 measures, and how it relates to S6's Q2.** S6 compared the *n*-th presented frame with the *n*-th point of a grid anchored at the first frame (section 4, section 9.4). One missing stretch then makes every later frame deviate: F5's single 100 ms gap makes 30 frames deviate, and a stream with 5 removed frames (G4 below) makes 95 frames deviate. PO-3 instead assigns each frame to its *nearest* grid point and records two things separately:
+- **placement:** how far each timestamp lies from its nearest grid point (the residual);
+- **sequence:** whether consecutive frames advance by exactly one grid point, or skip, repeat or go back.
+
+Under that decomposition F5 is one step that skips 3 points, G4 one step that skips 5, and every frame of both lies within one tick of a point. S6's Q2 tables stay as recorded and are not thereby incorrect: an index-based residual detects departures from an uninterrupted sequence, which is a different question. The two measurements give different counts on the same frames because one charges a whole missing stretch to every later frame, and the other charges it to the single step across it.
+
+**Method.**
+- FFprobe 6.1.1, 7.1.1 and 9.1, the builds of section 12.1.
+- Each fixture's video stream: `ffprobe -v error -select_streams v -show_entries frame=pts -of csv=p=0`, plus the metadata fields `time_base`, `r_frame_rate`, `avg_frame_rate`.
+- The research script computes steps, the step table, the common spacing, and for each reported rate the nearest point and exact residual of every pts relative to the first usable pts, with integer arithmetic only.
+
+**Fixtures.** F1–F6 are generated by Appendix B and S1 by section 12.1. The new fixtures were generated once with FFmpeg 6.1.1, in one directory, and are never committed:
+
+```bash
+L="-f lavfi -i testsrc2=size=160x120:rate"
+ffmpeg -v error -nostdin -n $L=30000/1001 -t 4 -c:v libx264 -preset ultrafast G1.mkv
+ffmpeg -v error -nostdin -n $L=30000/1001 -t 4 -c:v libx264 -preset ultrafast G2.mp4
+ffmpeg -v error -nostdin -n $L=30 -t 2 -c:v libx264 -preset ultrafast -f mpegts a.ts
+ffmpeg -v error -nostdin -n $L=60 -t 2 -c:v libx264 -preset ultrafast -f mpegts b.ts
+ffmpeg -v error -nostdin -n -i "concat:a.ts|b.ts" -c copy G3.mkv
+rm a.ts b.ts
+ffmpeg -v error -nostdin -n $L=30 -t 4 -vf "select='not(between(n,20,24))'" -fps_mode passthrough -c:v libx264 -preset ultrafast G4.mkv
+ffmpeg -v error -nostdin -n $L=30 -t 4 -c:v libx264 -preset medium -bf 3 G6.mkv
+ffmpeg -v error -nostdin -n $L=30000/1001 -t 4 -c:v libx264 -preset ultrafast G7.ts
+ffmpeg -v error -nostdin -n $L=30 -t 1 -c:v libx264 -preset ultrafast -bsf:v h264_mp4toannexb G8.h264
+```
+
+| Fixture | Content |
+|---|---|
+| G1 | MKV, H.264, 30000/1001, 4 s |
+| G2 | MP4, same content |
+| G3 | MKV: 2 s at 30 fps, then 2 s at 60 fps, joined from two MPEG-TS parts |
+| G4 | MKV, 30 fps, frames 20–24 removed |
+| G6 | MKV, 30 fps, B-frames |
+| G7 | MPEG-TS, 30000/1001 |
+| G8 | Raw H.264 elementary stream, 30 fps, 1 s |
+
+**Results.** Identical on FFprobe 6.1.1, 7.1.1 and 9.1 for every fixture listed. That agreement is claimed for these fixtures and builds only. Cadence values depend only on pts; grid values also depend on the reported rates and time base, which were identical on these builds. Frame `duration` differs between versions (F6: 533 on 6.1.1, 528 or 544 on 9.1; G3: 16 against 17), but pts never did, and PO-3 uses only pts.
+
+| Fixture | Time base | Rates (r, avg) | Frames | Step table (ticks: steps) | Common spacing | Grid | Placement (max residual) | Sequence |
+|---|---|---|---|---|---|---|---|---|
+| F1–F4 | 1/1000 | 30, 30 | 60 | 33: 39, 34: 20 | 1 | 30 | within_one_tick (1/3) | unit advances |
+| F5 | 1/1000 | 30, 30 | 60 | 33: 38, 34: 20, 133: 1 | 1 | 30 | within_one_tick (1/3) | skipped points: 1 skip of 3 (ordinal 30, pts 1100) |
+| F6 | 1/16000 | 30, 30 | 60 | 528: 39, 544: 20 | 16 | 30 | compatible_with_common_spacing (16/3; 40 off-point frames) | unit advances |
+| S1 | 1/1000 | 4, 2 | 4 | 500: 3 | 500 | 4 / 2 | exact / exact | skipped points: 3 skips of 1 / unit advances |
+| G1 | 1/1000 | 30000/1001 ×2 | 120 | 33: 75, 34: 44 | 1 | 30000/1001 | within_one_tick (1/2) | unit advances |
+| G2 | 1/30000 | 30000/1001 ×2 | 120 | 1001: 119 | 1001 | 30000/1001 | exact | unit advances |
+| G3 | 1/1000 | 60, 60 | 180 | 16: 40, 17: 79, 33: 40, 34: 20 | 1 | 60 | within_one_tick (1/3) | skipped points: 60 skips of 1 (from ordinal 1) |
+| G4 | 1/1000 | 30, 30 | 115 | 33: 75, 34: 38, 200: 1 | 1 | 30 | within_one_tick (1/3) | skipped points: 1 skip of 5 (ordinal 20, pts 833) |
+| G6 | 1/1000 | 30, 30 | 120 | 33: 79, 34: 40 | 1 | 30 | within_one_tick (1/3) | unit advances |
+| G7 | 1/90000 | 30000/1001 ×2 | 120 | 3003: 119 | 3003 | 30000/1001 | exact | unit advances |
+| G8 | 1/1200000 | 60, 25 | 30 | empty (0 tested, 29 untested) | unknown | 60 / 25 | indeterminate / indeterminate | indeterminate (none tested) |
+
+Fixed by generation, as opposed to observed on these builds:
+
+| Fixture | Fixed by generation | Observed on the tested builds |
+|---|---|---|
+| F1–F6, S1 | as sections 2 and 12.1 | time bases, reported rates, pts quantization |
+| G1, G2, G7 | 30000/1001 content, 120 frames, the container | time bases 1/1000, 1/30000, 1/90000; reported rates |
+| G3 | 60 frames at 30 fps, then 120 at 60 fps | both rates reported as 60/1; time base |
+| G4 | frames 20–24 removed from 30 fps content | reported rates (30/1), time base |
+| G6 | B-frames (`-bf 3`) | `has_b_frames` 2; output order |
+| G8 | raw elementary stream, 30 frames, no container | every pts `N/A`; rates 60/1 and 25/1; time base 1/1200000 |
+
+Observations:
+- **Reported rates are candidates.** G3 reports 60/1 for both rates, although its first half is 30 fps; on the 60 grid that half shows as 60 single-point skips, with every frame within a tick of a point. G8 reports `r_frame_rate` 60/1 and `avg_frame_rate` 25/1 for 30 fps content, with no pts at all. S1's two rates differ, and only `avg_frame_rate` fits without skips.
+- **Placement and sequence vary independently.** F5, G3 and G4 are within one tick, with skipped points; F6 is outside the one-tick tolerance, with unit advances.
+- **Exact grids occur** when the time base carries the rate exactly: G2 (1/30000), G7 (1/90000) and S1.
+- **F6's common spacing** is 16 ticks (1 ms at 1/16000), and its placement is compatible with quantization at that spacing. S6's provenance (a stream copy of F3, method finding M3 in section 4) explains why; the spacing alone would not, because an irregular cadence can also lie on a coarse lattice.
+- **Decoder output order** was presentation order with B-frames on these builds (G6: no backward or repeated steps). G8's missing pts is likewise behavior observed on these builds, not a property fixed by generation.
+
+**R1, read from published values (inferred, not measured by PO-3).** From sections 9.3 and 9.4: 946 frames at 1/1000; steps 16: 315, 17: 629 and 67: 1; frames 0–944 within half a tick of the 60 fps grid anchored at 0; the last two pts are 15733 and 15800. Under nearest-point assignment, frame 944 is at point 944 with residual −1/3, and frame 945 lies exactly on point 948 (15800 × 60/1000), so the last step skips 3 points: placement `within_one_tick`, sequence `skipped_points`, common spacing 1. S6's "50 ms late" and this reading describe the same frames. The skip is not evidence of dropped frames (interpretation limits below). Whether skips recur in longer recordings is still R2's open question (section 11).
+
+**Prototype cost.** A pure-Python prototype of the accumulation, with exact integer arithmetic, over 1,000,000 synthetic 60 fps frames took 0.65 s with one grid and 1.02 s with two: about 1 µs per frame. The 10-minute file's 36,000 video frames would add about 0.04 s to the 89 s `decode=all` operation of section 12.4. This is a prototype estimate, not the implementation's measurement.
+
+**Interpretation limits** (they hold for every PO-3 value and for its assessment):
+- A skipped grid point is not a dropped frame. It can come from intentional variable cadence, a discontinuity, a wrong candidate rate, dropped frames or another cause.
+- A repeated point assignment is not duplicate content.
+- An outside-tolerance residual is not a timing error; it is a distance from a candidate grid at a stated anchor.
+- Compatibility with a common spacing is not inherited rounding. It is a cause only where provenance establishes it independently, as for F6.
+- Observed cadence never replaces a reported rate. No rate is derived, selected or preferred.
+- Missing evidence is never converted into a departure. A frame without pts creates untested steps, not a skip or an outside-tolerance frame.
+- Cross-version agreement covers the tested fixtures and FFprobe builds only.
+
+### 12.6 PO-3: implementation results
+
+Produced by the PO-3 implementation at commit `68b21a3`; later commits change documentation and tests (one read-only test is split in two) add one argument check to `assess_grid`, which no observation holds, and apply the construction corrections of the PR #36 review (below), which reject only constructions the producer never makes. The suite and the cross-version report were rerun at the final commit with the same results. For each FFprobe version (6.1.1, 7.1.1, 9.1) and each Python version (3.11.18, 3.12.3, 3.13.18), a report script, given in the PO-3 pull request description, ran four steps:
+- it observed F1–F6 and O1 with decoding off and hashed their PO-1 projections (`po1_content`);
+- it observed F1–F6, O1 and S1 under `audio_only` and `all` and hashed their PO-2 projections (`po2_content`) and their full content (`observation_content`, operation identity excluded);
+- it printed every PO-3 value, step table, example and `assess_grid` result for F1, F5, F6, S1 and G1–G8 under `all`;
+- the fixtures were those of 12.5, generated once with FFmpeg 6.1.1.
+
+**Compatibility (criteria 6 and 7).** Every projection digest equals its baseline on every Python version:
+
+| FFprobe | `po1_content`, decoding off (= 12.2) | `po2_content`, `audio_only` and `all` (= 12.4) |
+|---|---|---|
+| 6.1.1 | `55cef381110cf498d5a7c068eedc29e54dde715624a9756d663fb7f89184aa20` | `52d540166b8c20712a4d777e9842995a674ab057af580f03eb7dcb10704964c6` |
+| 7.1.1 | `2e1a02566f448437b2e08266051c2d778bdc13ed10225554c31bad118d3530b0` | `a9ca9f8280b400c84877c48498c47ee7004fdedde2a86b7335ecad1cfaa217e5` |
+| 9.1 | `f24b0c227eb312ca2c49a6e6345501244dff5c3613ed7ef2d819eaada363f058` | `89677bd3d8e9d3009c22ba80e8f3b787692e307b037820b556894938a69bc4eb` |
+
+**Determinism (criterion 8).** The full new-schema content digest of the sixteen decoded observation sets is identical on the three Python versions. It includes the tool version, so it differs between FFprobe versions:
+
+| FFprobe | Full content SHA-256 (Python 3.11, 3.12 and 3.13) |
+|---|---|
+| 6.1.1 | `a34fc98ee81e28650b7eecafdcf2d3053398dfcabbbd1daace61f1411e09987e` |
+| 7.1.1 | `5945ad1cb30fc0bbce2275fc33791e0ac7bf604b3ecb4c1be18f7c0906e69fbf` |
+| 9.1 | `5fa00e92f6b0a8a398e43d8557ffb057cb5e909a129884a1b35824759277446a` |
+
+**PO-3 values per FFprobe version (criterion 8).** On all three versions, every cadence value, step table, grid value, placement, sequence and evidence limit of every fixture listed equals the 12.5 table. That includes G7, which 12.5 lists but the real-fixture tests do not generate. The only output difference is the ordinal of S1's three skip examples. Ordinals count frame records of every stream, and 9.1 presents one AAC frame fewer before the video frames (12.4), so S1's examples carry ordinals 25, 96 and 97 on 9.1 against 26, 97 and 98 on 6.1.1 and 7.1.1. Their pts, points, residuals and skipped points are equal. No fixture has an evidence limit except G8: `missing_timestamps`, `untested_steps`, `insufficient_placement_evidence` and `insufficient_sequence_evidence` on both of its grids.
+
+The examples confirm the 12.5 reading:
+- F5's skip example is ordinal 30, pts 1100, point 33 (3 skipped);
+- G4's is ordinal 20, pts 833, point 25, residual −1/3 (5 skipped);
+- G3's first three are ordinals 1–3 at points 2, 4 and 6;
+- F6's off-point examples are ordinals 7, 12 and 20, at residual ∓16/3.
+
+**Fixtures generated by another FFmpeg.** The real-fixture tests generate their fixtures with whichever FFmpeg is on the path. FFmpeg 7.1.1 writes F5 with `avg_frame_rate` 0/0, which all three FFprobe versions report. F5 then has two grid tests:
+- the `r_frame_rate` grid has the values above;
+- every value of the `avg_frame_rate` grid is `Unknown(input_unavailable)`, with the evidence limit `missing_inputs`.
+
+The tests compare every grid with a `TickGrid` reference computed from independently probed pts, rates and time base. They assert the 12.5 values for a fixture only when its probed inputs equal those recorded. With FFmpeg 7.1.1 the F5 subtest is skipped, and its reason names the reported inputs. This is a property of the generated file, not of the provider pass.
+
+**Bounded memory (criterion 11).**
+- (a) The accumulator's retained size is unchanged after 1,000,000 further frames with skips, off-point frames, repeated points, backward steps, adjacency breaks and more than 8 distinct steps.
+- (b) The runner test sends 1,000,000 video records under `all`, written two per repetition (pts `10n`, then `n`), with 100,000 stderr lines. Both grids then have skip, off-point, repeated-point and backward steps. Every example kind holds exactly 3 examples, and the step table holds its 8 entries. Peak traced memory was 123,170 bytes (PO-2's audio-only runner test: 122,373 bytes), against the 512 KiB bound. Each run took about 83 s under `tracemalloc` (12.4 s untraced), on FFprobe 6.1.1 and Python 3.13.
+
+**Cost (criterion 12).** The 10-minute 1080p60 file of 12.4 (36,000 video frames) under `decode=all`, FFprobe 6.1.1, Python 3.13, the same 4-core machine. Each run was one fresh process, alternating with and without the analysis. The run without it is a test-only configuration: no accumulator is created, and the two PO-3 stream checks that would reject the empty values are disabled.
+
+| Run | With the analysis | Without |
+|---|---|---|
+| 1 | 85.45 s | 84.75 s |
+| 2 | 84.54 s | 84.54 s |
+| 3 | 84.79 s | 84.93 s |
+
+The difference is within the run-to-run variation. Measured alone over the same 36,000 frames (60 fps on a 1/1000 time base, best of 5):
+- `CadenceAccumulator.add` took 42 ms with one grid (1.17 µs per frame);
+- it took 66 ms with two grids (1.84 µs per frame).
+
+These figures agree with the drafting estimate of 12.5. Video decoding remains the cost of `decode=all`.
+
+**Full matrix (criterion 14).**
+- The suite, 500 tests at `68b21a3`, 510 after the review corrections and 511 at the final commit, passed on Python 3.11, 3.12 and 3.13, with and without `-W error`. One test was skipped on each: one of the two version-conditional loop-diagnostic tests of `test_source_resolution.py`, as on main.
+- The real-fixture tests passed on FFprobe 6.1.1, 7.1.1 and 9.1, with FFmpeg of the same version generating the fixtures; the 7.1.1 run skips one subtest, as above.
+- pyflakes reports only its two findings on main.
+
+**Recorded implementation choices.** The specification left these choices open; the implementation made them:
+- the sequence-indeterminate value is the one-member enum `IndeterminateSequence`;
+- `TickGrid` also exposes its scaled integer form (`locate_scaled`, `scale`, `residual_of`), which the accumulator uses to keep residuals as integers;
+- the accumulator derives its frame population from the pts it receives, and construction checks that it equals PO-2's `tested_presented_pts_pairs` qualification;
+- a stream-level check that duplicated the value-level rejection of `Unknown(input_unavailable)` for cadence values was removed as unreachable.
+
+**Review corrections (PR #36, PO3-I1 to PO3-I4).** The independent review found four construction gaps, none in the produced values:
+- PO3-I1: `StreamObservation` now checks the containers and element types of the three PO-3 fields before any check reads them.
+- PO3-I2: the value boundary accepts `RationalTickLength` only in a measured `grid_max_abs_residual`, and every stored cadence and grid value, `Unknown` included, names the decoded pass.
+- PO3-I3: construction enforces four identities that follow from retained values. Tested steps are at most the usable timestamps minus one; the step qualification has exactly one `first_frame` skip when frames exist; steps outside the table need a full table; the non-increasing steps lie between the table's non-increasing steps and that plus the steps outside it.
+- PO3-I4: `TickGrid.residual_of` requires an `int`, with fixed text.
+
+The regression tests were committed before the corrections. Against the reviewed code they give 10 failures and 12 errors, and with the corrections they pass. The producer did not change, and the PO-1 and PO-2 digests, the full-schema digests and every PO-3 value above are unchanged.
+
+The re-review found that the PO3-I1 shape check still read `codec_type` and the two rates through `StreamObservation.get`, which joins every value group, so a `decoded` list raised `TypeError` before the decoded shape check. The shape check now reads them from the metadata group, which construction validates first; `get` is unchanged. Its regression test, committed first, gives 2 errors against the reviewed code and passes with the correction. The digests are unchanged.
+
+### 12.7 Limits
 
 - Synthetic fixtures only, not OBS recordings.
 - One build per FFprobe version, on Linux.

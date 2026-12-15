@@ -4,7 +4,8 @@ A fake FFprobe provider (a generated Python script driven by a scenario) covers 
 (execution, availability and coverage), 6 (evidence bracket), 9 (privacy across the boundary) and 10b/10c
 (bounded memory, cleanup). Real lavfi fixtures, generated at test time and skipped without FFmpeg, cover
 criteria 2 (fixture-specified values), 7 (determinism) and 8 (read only). For PO-2 the same two means cover its
-criteria 2, 4 (selection), 5 (provider failures and aborts), 6, 7, 8, 9, 10b and the off part of 12.
+criteria 2, 4 (selection), 5 (provider failures and aborts), 6, 7, 8, 9, 10b and the off part of 12. For PO-3
+(issue #35, presentation cadence and timestamp grids) they cover its criteria 2 (real fixtures), 9, 10 and 11b.
 """
 import json
 import os
@@ -21,9 +22,13 @@ from unittest import mock
 from calculogic_medialab import ffprobe_timing, media
 from calculogic_medialab.identity import EvidenceOutcome
 from calculogic_medialab.media_observations import (
-    ContinuityExample, DecodedInclusion, DecodeSelection, InferenceMethod, Inferred, Measured, ObservationError,
-    ObservationOperation, ObservationResult, PassKind, PassSelection, Quantity, RationalTicks, Reported, StopReason,
-    StreamTimingObservations, UnknownReason)
+    ContinuityExample, DecodedInclusion, DecodeSelection, GridExampleKind, GridRateSource, InferenceMethod, Inferred,
+    MAX_GRID_EXAMPLES_PER_KIND, MAX_STEP_TABLE_ENTRIES, Measured, ObservationError,
+    ObservationOperation, ObservationResult, PassKind, PassSelection, Quantity, RationalTicks, Reported, SkipReason, StopReason,
+    StreamTimingObservations, Unknown, UnknownReason)
+from calculogic_medialab.presentation_cadence import (
+    EvidenceLimit, GridDeparture, GridPlacement, IndeterminateSequence, assess_grid)
+from calculogic_medialab.temporal import TickGrid
 from observation_support import (
     all_text, frame, metadata_json, observation_content, packet, packets, po1_content, stream, subtitle)
 
@@ -541,6 +546,19 @@ class DecodedEvidenceAndPrivacyTests(FakeProviderTestCase):
             self.assertNotIn(leaked, shared)
         self.assertEqual(result.observations.decoded_coverage.ignored_lines, 2)
 
+    def test_identifying_text_does_not_reach_the_cadence_analysis(self):
+        """PO-3 criterion 9: video frame lines with side data, unowned keys and a malformed pts."""
+        lines = (frame(0, 0, 33, extra=[f'comment={SECRET}'], sections=['[SIDE_DATA]', f'x={SECRET}', '[/SIDE_DATA]'])
+                 + frame(0, SECRET, 33) + frame(0, 33, 33, extra=[f'pict_type={SECRET}']) + frame(0, 67, 33))
+        result = self.run_scenario(frames_={'stdout': lines_text(lines)}, decode=ALL)
+        video = result.observations.stream(0)
+        self.assertTrue(video.grid_tests)
+        self.assertEqual(dict(video.get(Q.CADENCE_TESTED_STEPS).qualification.skip_reasons).get(
+            SkipReason.MALFORMED_PTS), 1)
+        shared = all_text(result.observations)
+        for leaked in (SECRET, str(self.source), self.source.name):
+            self.assertNotIn(leaked, shared)
+
 
 class DecodedStreamingTests(FakeProviderTestCase):
     """Criterion 10b: the runner's peak traced memory is bounded over 1,000,000 frame records with stderr."""
@@ -556,6 +574,39 @@ class DecodedStreamingTests(FakeProviderTestCase):
         self.assertTrue(o.decoded_execution.completed)
         self.assertEqual(o.stream(1).get(Q.FRAME_COUNT).value, 1_000_000)
         self.assertEqual(o.decoded_execution.stderr_line_count, 100_000)
+        self.assertLess(peak, 512 * 1024)
+
+    def test_peak_memory_with_video_records_and_the_cadence_analysis(self):
+        """PO-3 criterion 11b: the same runner test under `all`, with 1,000,000 video records written two per
+        repetition (pts '{n}0' then '{n}': 0, 0, 10, 1, 20, 2, ...), giving repeated, backward and forward steps,
+        skips, off-point frames and more distinct steps than the step table holds."""
+        metadata = metadata_json(stream(0, r_frame_rate='30/1', avg_frame_rate='25/1'),
+                                 stream(1, 'audio', 'aac', sample_rate='48000', channels=2)).decode()
+        template = ('[FRAME]\nstream_index=0\npts={n}0\nduration=33\n[/FRAME]\n'
+                    '[FRAME]\nstream_index=0\npts={n}\nduration=33\n[/FRAME]\n')
+        tracemalloc.start()
+        try:
+            o = self.run_scenario(metadata={'stdout': metadata}, frames_={'repeat': {
+                'template': template, 'count': 500_000, 'stderr_every': 5}}, decode=ALL).observations
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        video = o.stream(0)
+        self.assertTrue(o.decoded_execution.completed)
+        self.assertEqual(video.get(Q.FRAME_COUNT).value, 1_000_000)
+        self.assertEqual(video.get(Q.CADENCE_TESTED_STEPS).value, 999_999)
+        self.assertEqual(o.decoded_execution.stderr_line_count, 100_000)
+        self.assertGreater(video.get(Q.CADENCE_STEPS_OUTSIDE_TABLE).value, 0)
+        self.assertEqual(len(video.grid_tests), 2)
+        for grid in video.grid_tests:
+            self.assertGreater(grid.get(Q.GRID_BACKWARD_STEPS).value, 0)
+            self.assertGreater(grid.get(Q.GRID_REPEATED_POINT_STEPS).value, 0)
+            self.assertGreater(grid.get(Q.GRID_OFF_POINT_FRAMES).value, 0)
+            self.assertGreater(grid.get(Q.GRID_SKIP_STEPS).value, 0)
+            # every bounded example collection is full and holds no more than its limit
+            self.assertEqual([sum(e.kind is kind for e in grid.examples) for kind in GridExampleKind],
+                             [MAX_GRID_EXAMPLES_PER_KIND] * len(GridExampleKind))
+        self.assertEqual(len(video.presented_steps), MAX_STEP_TABLE_ENTRIES)
         self.assertLess(peak, 512 * 1024)
 
 
@@ -590,8 +641,29 @@ class RealFixtureTests(unittest.TestCase):
         srt.write_text('1\n00:00:00,200 --> 00:00:00,800\nalpha\n\n2\n00:00:01,000 --> 00:00:01,500\nbeta\n')
         commands['S1.mkv'] = ['-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=2:duration=2'] + tone + [
             '-i', str(srt), '-map', '0', '-map', '1', '-map', '2', '-c:v', 'libx264', '-c:a', 'aac', '-c:s', 'srt']
+        # PO-3 (issue #35): the grid fixtures of MEDIA_TIMELINE_EVIDENCE.md section 12.5, and F6 from F3.
+        grid = ['-f', 'lavfi', '-i']
+        x264 = ['-c:v', 'libx264', '-preset', 'ultrafast']
+        ntsc, at = 'testsrc2=size=160x120:rate=30000/1001', 'testsrc2=size=160x120:rate='
+        late = {
+            'G1.mkv': grid + [ntsc, '-t', '4'] + x264,
+            'G2.mp4': grid + [ntsc, '-t', '4'] + x264,
+            'a.ts': grid + [at + '30', '-t', '2'] + x264 + ['-f', 'mpegts'],
+            'b.ts': grid + [at + '60', '-t', '2'] + x264 + ['-f', 'mpegts'],
+            'G4.mkv': grid + [at + '30', '-t', '4', '-vf', "select='not(between(n,20,24))'", '-fps_mode',
+                              'passthrough'] + x264,
+            'G6.mkv': grid + [at + '30', '-t', '4', '-c:v', 'libx264', '-preset', 'medium', '-bf', '3'],
+            'G8.h264': grid + [at + '30', '-t', '1'] + x264 + ['-bsf:v', 'h264_mp4toannexb'],
+        }
         for name, arguments in commands.items():
             subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-n', *arguments, str(cls.dir / name)], check=True)
+        for name, arguments in late.items():
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-n', *arguments, str(cls.dir / name)], check=True)
+        for name, arguments in {'G3.mkv': ['-i', f"concat:{cls.dir / 'a.ts'}|{cls.dir / 'b.ts'}", '-c', 'copy'],
+                                'F6.mp4': ['-i', str(cls.dir / 'F3.mkv'), '-map', '0', '-c', 'copy']}.items():
+            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-n', *arguments, str(cls.dir / name)], check=True)
+        (cls.dir / 'a.ts').unlink()
+        (cls.dir / 'b.ts').unlink()
         srt.unlink()
         encoders = subprocess.run(['ffmpeg', '-v', 'error', '-encoders'], capture_output=True, text=True).stdout
         cls.opus = ' libopus ' in encoders
@@ -758,6 +830,196 @@ class RealFixtureTests(unittest.TestCase):
         after = {p.name: (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes()) for p in self.dir.iterdir()}
         self.assertEqual(before, after)
         self.assertIs(result.observations.evidence_outcome, EvidenceOutcome.MATCH)
+
+    def test_decoded_pass_with_the_cadence_analysis_is_read_only(self):
+        """PO-3 criterion 10: G4 has a skip, so the analysis records departures and examples."""
+        before = {p.name: (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes()) for p in self.dir.iterdir()}
+        result = media.observe_stream_timing(self.dir / 'G4.mkv', decode=ALL)
+        after = {p.name: (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes()) for p in self.dir.iterdir()}
+        self.assertEqual(before, after)
+        self.assertIs(result.observations.evidence_outcome, EvidenceOutcome.MATCH)
+        self.assertTrue(result.observations.stream(0).grid_tests[0].examples)
+
+    # --- Presentation cadence and timestamp grids (issue #35, PO-3), criteria 2 and 7 ---
+
+    GRID_FIXTURES = ('F1.mkv', 'F5.mkv', 'F6.mp4', 'S1.mkv', 'G1.mkv', 'G2.mp4', 'G3.mkv', 'G4.mkv', 'G6.mkv')
+    RECORDED_BUILDS = ('6.1.1', '7.1.1', '9.1')  # the builds of MEDIA_TIMELINE_EVIDENCE.md section 12.5
+
+    def video_probe(self, name):
+        """The first video stream's time base, rates and decoded pts, probed independently of the code under test."""
+        fields = json.loads(subprocess.run(
+            ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+             'stream=time_base,r_frame_rate,avg_frame_rate', '-of', 'json', str(self.dir / name)],
+            capture_output=True, text=True, check=True).stdout)['streams'][0]
+        pts = [line.split(',')[0] for line in self.probe(name, '-select_streams', 'v:0', '-show_entries', 'frame=pts',
+                                                         '-of', 'csv=p=0')]
+        return fields, pts
+
+    @staticmethod
+    def reference_grid(pts, time_base, rate):
+        """Section 3.7 values recomputed from the TickGrid reference: nearest points of the grid anchored at the
+        first pts, frame placement by residual and the advance of each consecutive step."""
+        grid, frames, steps, maximum, previous = TickGrid(1 / (rate * time_base)), [0, 0, 0], [0, 0, 0, 0, 0], 0, None
+        for value in pts:
+            point, residual = grid.locate(value - pts[0])
+            frames[0 if residual == 0 else 1 if abs(residual) < 1 else 2] += 1
+            maximum = max(maximum, abs(residual))
+            if previous is not None:
+                advance = point - previous
+                if advance == 1:
+                    steps[0] += 1
+                elif advance > 1:
+                    steps[1], steps[2] = steps[1] + 1, steps[2] + advance - 1
+                else:
+                    steps[3 if advance == 0 else 4] += 1
+            previous = point
+        return tuple(frames) + (maximum,) + tuple(steps)
+
+    @staticmethod
+    def usable_rate(text):
+        """A probed rate as a positive Fraction, or None where the build reports none (such as '0/0')."""
+        numerator, _, denominator = text.partition('/')
+        return Fraction(int(numerator), int(denominator)) if int(numerator) > 0 and int(denominator) > 0 else None
+
+    def grid_values(self, grid_test):
+        quantities = (Q.GRID_EXACT_FRAMES, Q.GRID_WITHIN_TICK_FRAMES, Q.GRID_OFF_POINT_FRAMES, Q.GRID_MAX_ABS_RESIDUAL,
+                      Q.GRID_REGULAR_STEPS, Q.GRID_SKIP_STEPS, Q.GRID_SKIPPED_POINTS, Q.GRID_REPEATED_POINT_STEPS,
+                      Q.GRID_BACKWARD_STEPS)
+        values = [grid_test.get(quantity).value for quantity in quantities]
+        values[3] = values[3].value
+        return tuple(values)
+
+    def test_grid_values_match_the_tick_grid_reference(self):
+        """Every build: the grid values equal the reference computed from independently probed pts, the build's
+        reported rates and time base; the cadence counts agree with the same pts."""
+        for name in self.GRID_FIXTURES:
+            with self.subTest(name):
+                fields, pts = self.video_probe(name)
+                pts = [int(value) for value in pts]
+                time_base = Fraction(fields['time_base'])
+                o = self.observe(name, ALL)
+                video = o.stream(0)
+                self.assertEqual(video.get(Q.FRAME_COUNT).value, len(pts))
+                self.assertEqual(video.get(Q.CADENCE_TESTED_STEPS).value, len(pts) - 1)
+                self.assertEqual(video.get(Q.CADENCE_NON_INCREASING_STEPS).value,
+                                 sum(b <= a for a, b in zip(pts, pts[1:])))
+                rates = {GridRateSource.R_FRAME_RATE: self.usable_rate(fields['r_frame_rate']),
+                         GridRateSource.AVG_FRAME_RATE: self.usable_rate(fields['avg_frame_rate'])}
+                shared = None not in rates.values() and len(set(rates.values())) == 1
+                expected_sources = [tuple(rates)] if shared else [(source,) for source in rates]
+                self.assertEqual([grid.sources for grid in video.grid_tests], expected_sources)
+                for grid in video.grid_tests:
+                    rate = rates[grid.sources[0]]
+                    if rate is None:  # no usable rate: every grid value is unknown for want of that input
+                        self.assertEqual({(type(v), v.reason) for v in grid.values},
+                                         {(Unknown, UnknownReason.INPUT_UNAVAILABLE)})
+                        self.assertIn(EvidenceLimit.MISSING_INPUTS, assess_grid(o, 0, grid).evidence_limits)
+                    else:
+                        self.assertEqual(self.grid_values(grid), self.reference_grid(pts, time_base, rate))
+
+    def test_values_fixed_by_generation(self):
+        """Every build: properties that the generation commands fix, whatever the provider reports."""
+        counts = {'F6.mp4': 60, 'G1.mkv': 120, 'G2.mp4': 120, 'G3.mkv': 180, 'G4.mkv': 115, 'G6.mkv': 120,
+                  'G8.h264': 30}
+        observed = {name: self.observe(name, ALL).stream(0) for name in counts}
+        for name, count in counts.items():
+            with self.subTest(name):
+                self.assertEqual(observed[name].get(Q.FRAME_COUNT).value, count)
+        # G4: frames 20-24 of 30 fps content removed, so exactly one step spans six frame periods
+        fields, pts = self.video_probe('G4.mkv')
+        seconds = [int(value) * Fraction(fields['time_base']) for value in pts]
+        gaps = [index for index, (a, b) in enumerate(zip(seconds, seconds[1:]), 1) if b - a > Fraction(1, 15)]
+        self.assertEqual(gaps, [20])
+        self.assertAlmostEqual(float(seconds[20] - seconds[19]), 0.2, delta=float(Fraction(fields['time_base'])))
+        if Fraction(fields['r_frame_rate']) == 30:
+            grid = observed['G4.mkv'].grid_tests[0]
+            self.assertEqual((grid.get(Q.GRID_SKIP_STEPS).value, grid.get(Q.GRID_SKIPPED_POINTS).value), (1, 5))
+            self.assertEqual([(e.kind, e.ordinal, e.skipped_points) for e in grid.examples],
+                             [(GridExampleKind.SKIP, 20, 5)])
+        # G3: 2 s at 30 fps, then 2 s at 60 fps
+        g3 = observed['G3.mkv']
+        tick = g3.get(Q.MIN_INCREASING_PRESENTED_STEP).value.time_base.value
+        self.assertAlmostEqual(float(g3.get(Q.MIN_INCREASING_PRESENTED_STEP).value.seconds), 1 / 60, delta=float(tick))
+        self.assertAlmostEqual(float(g3.get(Q.MAX_INCREASING_PRESENTED_STEP).value.seconds), 1 / 30, delta=float(tick))
+
+    def test_section_12_5_values_on_the_recorded_builds(self):
+        """The drafting values of MEDIA_TIMELINE_EVIDENCE.md section 12.5, asserted only on the builds that
+        recorded them; provider behavior (G6 output order, G8 missing pts) is a property of those builds."""
+        version = self.observe('F1.mkv').provenance.tool_version
+        if version not in self.RECORDED_BUILDS:
+            self.skipTest(f'section 12.5 values were recorded on {", ".join(self.RECORDED_BUILDS)} only')
+        P, D = GridPlacement, GridDeparture
+        within, skips = P.WITHIN_ONE_TICK, (D.SKIPPED_POINTS,)
+        recorded_inputs = {  # time base, r_frame_rate and avg_frame_rate as recorded in section 12.5
+            'F1.mkv': ('1/1000', '30/1', '30/1'), 'F5.mkv': ('1/1000', '30/1', '30/1'),
+            'F6.mp4': ('1/16000', '30/1', '30/1'), 'S1.mkv': ('1/1000', '4/1', '2/1'),
+            'G1.mkv': ('1/1000', '30000/1001', '30000/1001'), 'G2.mp4': ('1/30000', '30000/1001', '30000/1001'),
+            'G3.mkv': ('1/1000', '60/1', '60/1'), 'G4.mkv': ('1/1000', '30/1', '30/1'),
+            'G6.mkv': ('1/1000', '30/1', '30/1')}
+        expected = {  # fixture: [(placement, sequence, max residual), ...] per grid test, and the common spacing
+            'F1.mkv': ([(within, (), Fraction(1, 3))], 1),
+            'F5.mkv': ([(within, skips, Fraction(1, 3))], 1),
+            'F6.mp4': ([(P.COMPATIBLE_WITH_COMMON_SPACING, (), Fraction(16, 3))], 16),
+            'S1.mkv': ([(P.EXACT, skips, 0), (P.EXACT, (), 0)], 500),
+            'G1.mkv': ([(within, (), Fraction(1, 2))], 1),
+            'G2.mp4': ([(P.EXACT, (), 0)], 1001),
+            'G3.mkv': ([(within, skips, Fraction(1, 3))], 1),
+            'G4.mkv': ([(within, skips, Fraction(1, 3))], 1),
+            'G6.mkv': ([(within, (), Fraction(1, 3))], 1),
+        }
+        for name, (grids, spacing) in expected.items():
+            with self.subTest(name):
+                fields = self.video_probe(name)[0]
+                inputs = (fields['time_base'], fields['r_frame_rate'], fields['avg_frame_rate'])
+                if inputs != recorded_inputs[name]:
+                    # the fixture as generated here differs from the drafting fixture (the generating ffmpeg)
+                    self.skipTest(f'{name} reports {inputs}, not the recorded {recorded_inputs[name]}')
+                o = self.observe(name, ALL)
+                video = o.stream(0)
+                self.assertEqual(video.get(Q.COMMON_TIMESTAMP_SPACING).value.value, spacing)
+                found = []
+                for grid in video.grid_tests:
+                    assessment = assess_grid(o, 0, grid)
+                    found.append((assessment.placement, assessment.sequence,
+                                  grid.get(Q.GRID_MAX_ABS_RESIDUAL).value.value))
+                self.assertEqual(found, grids)
+                if name == 'F6.mp4':
+                    self.assertEqual(video.grid_tests[0].get(Q.GRID_OFF_POINT_FRAMES).value, 40)
+                if name == 'G3.mkv':
+                    g3 = video.grid_tests[0]
+                    self.assertEqual((g3.get(Q.GRID_SKIP_STEPS).value, g3.get(Q.GRID_SKIPPED_POINTS).value), (60, 60))
+                if name == 'G6.mkv':
+                    g6 = video.grid_tests[0]
+                    self.assertEqual((g6.get(Q.GRID_REPEATED_POINT_STEPS).value, g6.get(Q.GRID_BACKWARD_STEPS).value),
+                                     (0, 0))
+        with self.subTest('G8.h264'):
+            fields = self.video_probe('G8.h264')[0]
+            inputs = (fields['time_base'], fields['r_frame_rate'], fields['avg_frame_rate'])
+            if inputs != ('1/1200000', '60/1', '25/1'):
+                self.skipTest(f'G8.h264 reports {inputs}, not the recorded inputs')
+            o = self.observe('G8.h264', ALL)
+            g8 = o.stream(0)
+            self.assertEqual(self.video_probe('G8.h264')[1], ['N/A'] * 30)
+            self.assertEqual((g8.get(Q.CADENCE_TESTED_STEPS).value, g8.get(Q.CADENCE_UNTESTED_STEPS).value), (0, 29))
+            self.assertEqual(g8.presented_steps, ())
+            self.assertEqual([grid.sources for grid in g8.grid_tests],
+                             [(GridRateSource.R_FRAME_RATE,), (GridRateSource.AVG_FRAME_RATE,)])
+            for grid in g8.grid_tests:
+                assessment = assess_grid(o, 0, grid)
+                self.assertEqual((assessment.placement, assessment.sequence),
+                                 (P.INDETERMINATE, IndeterminateSequence.INDETERMINATE))
+                self.assertEqual(assessment.evidence_limits, (
+                    EvidenceLimit.MISSING_TIMESTAMPS, EvidenceLimit.UNTESTED_STEPS,
+                    EvidenceLimit.INSUFFICIENT_PLACEMENT_EVIDENCE, EvidenceLimit.INSUFFICIENT_SEQUENCE_EVIDENCE))
+
+    def test_off_and_audio_only_have_no_presentation_values(self):
+        """Criterion 7: the analysis runs only for video streams the decoded pass includes."""
+        for name in ('F1.mkv', 'G1.mkv', 'S1.mkv'):
+            for selection in (DecodeSelection.OFF, AUDIO):
+                with self.subTest(name=name, selection=selection.value):
+                    for observed in self.observe(name, selection).streams:
+                        self.assertEqual((observed.cadence, observed.presented_steps, observed.grid_tests),
+                                         ((), (), ()))
 
 
 

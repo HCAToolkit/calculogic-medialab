@@ -1,11 +1,13 @@
 """Exact temporal values (issue #16, S5a): docs/ARCHITECTURE.md (temporal.py) and
-docs/TEMPORAL_AND_MEDIA_IDENTITY.md sections 3.4-3.6 and worked examples 4.1-4.2."""
+docs/TEMPORAL_AND_MEDIA_IDENTITY.md sections 3.4-3.6 and worked examples 4.1-4.2. TickGrid (issue #35, PO-3):
+criterion 4 and the TickGrid part of criterion 3."""
 import dataclasses
 import unittest
 from decimal import Decimal
 from fractions import Fraction as F
 from calculogic_medialab.temporal import (CellConversion, ConversionOutcome as O, ConversionPolicy as P, FrameGrid,
-                                          FrameRate, SourceRange, exact_seconds, ms_to_seconds, seconds_to_ms)
+                                          FrameRate, SourceRange, TickGrid, exact_seconds, ms_to_seconds,
+                                          seconds_to_ms)
 
 NTSC = F(30000, 1001)
 
@@ -243,6 +245,96 @@ class ConversionResultInvariantTests(unittest.TestCase):
         for payload in (dict(cells=(0, 2)), dict(start_residual=F(0)), dict(end_residual=F(0))):
             with self.assertRaises(ValueError, msg=payload):
                 self.build(outcome=O.OUT_OF_BOUNDS, **{**failed, **payload})
+
+
+def reference_locate(offset, period):
+    """The Fraction definition of section 3.3: floor(offset / period + 1/2) and offset - point * period."""
+    point = (F(offset) / period + F(1, 2)).__floor__()
+    return point, offset - point * period
+
+
+class TickGridTests(unittest.TestCase):
+    """PO-3 criterion 4: the integer method equals the Fraction definition exactly; ties go to the later point."""
+
+    PERIODS = (F(1), F(2), F(10), F(100, 3), F(1000, 60), F(50, 3), F(2, 3), F(1001, 30), F(1001), F(3003),
+               F(16000, 30), 1 / (NTSC * F(1, 1000)), 1 / (NTSC * F(1, 90000)), F(1, 7), F(12345, 678))
+
+    def test_integer_method_equals_the_fraction_definition(self):
+        for period in self.PERIODS:
+            grid_ = TickGrid(period)
+            for offset in range(-400, 401):
+                with self.subTest(period=period, offset=offset):
+                    self.assertEqual(grid_.locate(offset), reference_locate(offset, period))
+            for offset in (10 ** 12 + 7, -(10 ** 12) - 3, 2 ** 70):
+                self.assertEqual(grid_.locate(offset), reference_locate(offset, period))
+
+    def test_halfway_ties_go_to_the_later_point_for_either_sign(self):
+        for period in (F(10), F(100, 3), F(2), F(1001, 15)):
+            grid_ = TickGrid(period)
+            for k in range(-5, 6):
+                offset = (k + F(1, 2)) * period
+                if offset.denominator != 1:
+                    continue
+                point, residual = grid_.locate(int(offset))
+                self.assertEqual((point, residual), (k + 1, -period / 2))
+
+    def test_signed_points_are_never_clamped(self):
+        grid_ = TickGrid(10)
+        self.assertEqual([grid_.locate(o)[0] for o in (-11, -6, -5, -1, 0, 4, 5, 15)], [-1, -1, 0, 0, 0, 0, 1, 2])
+        self.assertEqual(grid_.locate(-5), (0, F(-5)))
+        self.assertEqual(grid_.locate(-6), (-1, F(4)))
+
+    def test_residual_range_and_scaled_form(self):
+        for period in self.PERIODS:
+            grid_ = TickGrid(period)
+            for offset in range(-60, 61):
+                point, scaled = grid_.locate_scaled(offset)
+                residual = grid_.residual_of(scaled)
+                self.assertTrue(-period / 2 <= residual < period / 2)
+                self.assertEqual(residual, F(scaled, grid_.scale))
+                self.assertIs(type(scaled), int)
+                self.assertIs(type(residual), F)
+
+    def test_worked_values(self):
+        self.assertEqual(TickGrid(F(100, 3)).locate(1100), (33, F(0)))      # F5's frame 30 at 30 fps, 1/1000
+        self.assertEqual(TickGrid(F(100, 3)).locate(33), (1, F(-1, 3)))
+        self.assertEqual(TickGrid(F(1600, 3)).locate(864 - 336), (1, F(-16, 3)))  # F6 frame 7, anchor 336
+        self.assertEqual(TickGrid(F(50, 3)).locate(15800), (948, F(0)))     # R1's last frame at 60 fps
+
+    def test_rejects_a_non_positive_or_non_exact_period(self):
+        for bad in (0, -1, F(-1, 3), F(0), 0.5, 33.3, True, '10', None, Decimal('1.5')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as caught:
+                TickGrid(bad)
+            self.assertNotIn(repr(bad), str(caught.exception))
+        self.assertEqual(TickGrid(3).period, F(3))
+
+    def test_offsets_must_be_integers(self):
+        for bad in (1.0, F(1, 2), True, '3', None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                TickGrid(10).locate(bad)
+
+    def test_residual_of_takes_an_integer_scaled_residual(self):
+        """PO3-I4: residual_of converts an int scaled residual exactly and rejects anything else with fixed text."""
+        grid = TickGrid(F(1001, 30))
+        self.assertEqual(grid.scale, 30)
+        for scaled in (0, 1, -1, 15, -16, 10**30):
+            with self.subTest(scaled=scaled):
+                self.assertEqual(grid.residual_of(scaled), F(scaled, 30))
+        point, scaled = grid.locate_scaled(1035)
+        self.assertEqual(grid.residual_of(scaled), grid.locate(1035)[1])
+        secret = 'jdoe-private-diary'
+        for bad in (True, False, 1.0, F(1, 2), F(2, 1), '3', secret, None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError) as caught:
+                    grid.residual_of(bad)
+                self.assertEqual(str(caught.exception), 'Expected an integer scaled residual')
+                self.assertNotIn(secret, repr(caught.exception))
+                self.assertIsNone(caught.exception.__cause__)
+                self.assertTrue(caught.exception.__suppress_context__ or caught.exception.__context__ is None)
+
+    def test_frozen(self):
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            TickGrid(10).period = F(5)
 
 
 if __name__ == '__main__':

@@ -1,6 +1,6 @@
 """FFprobe-specific interpretation for stream timing observations; see docs/ARCHITECTURE.md (ffprobe_timing.py).
 
-Issue #29 (PO-1) and issue #33 (PO-2). No I/O: this module consumes FFprobe output that media.py has already
+Issue #29 (PO-1), issue #33 (PO-2) and issue #35 (PO-3, wiring only). No I/O: this module consumes FFprobe output that media.py has already
 read (metadata JSON bytes, packet and frame lines) and never starts a process. It owns the exact numeric parser
 (`probe_value`, moved unchanged from media.py, which re-exports it), the field selections of every pass, field
 constraints, text validation, the packet and frame record grammars and incremental per-stream aggregation. The
@@ -16,13 +16,14 @@ from dataclasses import dataclass
 from enum import Enum
 from fractions import Fraction
 from .media_observations import (
-    DECODED_INPUTS, FORMAT_QUANTITIES, JSON_INTEGER, MAX_CONTINUITY_EXAMPLES, MAX_SIDE_DATA_EXAMPLES,
+    DECODED_INPUTS, FORMAT_QUANTITIES, GridRateSource, JSON_INTEGER, MAX_CONTINUITY_EXAMPLES, MAX_SIDE_DATA_EXAMPLES,
     STREAM_METADATA_QUANTITIES, ContinuityExample, ContributingAudioFrame, ContributingFrame, ContributingRecord,
     CoordinateRef, CoordinateSystem, DecodedInclusion, DecodeSelection, FormatObservation, FramePassCoverage,
     InferenceMethod, Inferred, Measured, ObservationError, PacketPassCoverage, PassKind, PassRef, PassSelection,
     Provenance, ProviderText, Qualification, Quantity, RationalTicks, Reported, SideDataExample, SkipReason,
     StopReason, StreamObservation, StreamRef, StreamTimingObservations, Ticks, TimeBase, Unknown, UnknownReason,
     decoded_inclusion)
+from .presentation_cadence import CadenceAccumulator, cadence_observations
 
 
 # --- Exact numeric parser (moved unchanged from media.py) ---------------------------------------------------
@@ -885,14 +886,15 @@ def _defect_reason(value, missing, malformed):
 class _DecodedStream:
     """Bounded aggregates of one included stream: counters, extremes, one end candidate, the previous attributed
     frame's pts and nb_samples, the pending rejected-record flag and at most three continuity examples."""
-    __slots__ = ('audio', 'ticks_per_sample', 'count', 'pts', 'best_effort_differs', 'best_effort_contributing',
+    __slots__ = ('audio', 'ticks_per_sample', 'cadence', 'count', 'pts', 'best_effort_differs', 'best_effort_contributing',
                  'best_effort_skips', 'samples', 'samples_contributing', 'samples_skips', 'end', 'end_contributing',
                  'end_skips', 'has_previous', 'previous_pts', 'previous_samples', 'rejected_since_previous',
                  'tested', 'untested', 'eligible_untested', 'breaks', 'examples', 'continuity_skips')
 
-    def __init__(self, audio, ticks_per_sample):
+    def __init__(self, audio, ticks_per_sample, cadence=None):
         self.audio = audio
         self.ticks_per_sample = ticks_per_sample  # 1 / (sample_rate * time_base), or None when an input is unknown
+        self.cadence = cadence  # the stream's PO-3 CadenceAccumulator, for an included video stream only
         self.count = 0
         self.pts = _Series()
         self.best_effort_differs = self.best_effort_contributing = 0
@@ -923,6 +925,8 @@ class _DecodedStream:
             self.best_effort_skips.add(pts_reason)
             self.best_effort_skips.add(_defect_reason(
                 best_effort, SkipReason.MISSING_BEST_EFFORT, SkipReason.MALFORMED_BEST_EFFORT))
+        if self.cadence is not None:  # PO-3: the normalized pts, or its PO-2 skip reason
+            self.cadence.add(record.ordinal, pts if pts_ok else pts_reason)
         if self.audio:
             self._add_audio(record.ordinal, pts, pts_ok, pts_reason, record.nb_samples)
         else:
@@ -997,10 +1001,11 @@ class DecodedAggregator:
 
     def __init__(self, declared, included):
         """`declared`: the stream indexes the metadata pass declared. `included`: index -> (audio, ticks per
-        sample or None) for the included streams."""
+        sample or None, CadenceAccumulator or None) for the included streams; the accumulator exists for included
+        video streams only (PO-3)."""
         self._declared = frozenset(declared)
-        self._streams = {index: _DecodedStream(audio, ticks_per_sample)
-                         for index, (audio, ticks_per_sample) in included.items()}
+        self._streams = {index: _DecodedStream(audio, ticks_per_sample, cadence)
+                         for index, (audio, ticks_per_sample, cadence) in included.items()}
         self.encountered = self.malformed = self.without_stream_index = self.malformed_stream_index = 0
         self.unassigned = self.not_included = self.attributed = 0
 
@@ -1012,6 +1017,8 @@ class DecodedAggregator:
             stream = self._streams.get(record.attributable_index)
             if stream is not None:
                 stream.rejected_since_previous = True  # breaks continuity adjacency for that stream
+                if stream.cadence is not None:
+                    stream.cadence.break_adjacency()  # and presentation cadence adjacency (PO-3)
             return
         if index is _ABSENT:
             self.without_stream_index += 1
@@ -1028,6 +1035,13 @@ class DecodedAggregator:
     def stream_decoded(self, stream_ref, time_base, sample_rate, completed):
         """The decoded quantities and continuity examples of one included stream, by the availability rule."""
         return _decoded_values(self._streams[stream_ref.index], stream_ref, time_base, sample_rate, completed)
+
+    def stream_cadence(self, stream_ref, time_base, completed):
+        """The cadence values, step table and grid tests of one included stream: all empty unless it is video."""
+        cadence = self._streams[stream_ref.index].cadence
+        if cadence is None:
+            return (), (), ()
+        return cadence_observations(cadence, stream_ref, time_base, completed)
 
 
 def _decoded_values(agg, stream_ref, time_base, sample_rate, completed):
@@ -1115,6 +1129,7 @@ class DecodedPass:
         self.pass_selection = DECODED_SELECTIONS[selection]
         codec_type_at = STREAM_METADATA_QUANTITIES.index(Quantity.CODEC_TYPE)
         sample_rate_at = STREAM_METADATA_QUANTITIES.index(Quantity.SAMPLE_RATE)
+        rate_at = {source: STREAM_METADATA_QUANTITIES.index(source.quantity) for source in GridRateSource}
         self.inclusions, included = {}, {}
         for index, values in metadata.streams:
             codec_type = values[codec_type_at]
@@ -1123,7 +1138,10 @@ class DecodedPass:
                 audio = codec_type.value == 'audio'
                 sample_rate, time_base = values[sample_rate_at], metadata.time_base(index)
                 usable = isinstance(sample_rate, Reported) and isinstance(time_base, TimeBase)
-                included[index] = (audio, 1 / (sample_rate.value * time_base.value) if audio and usable else None)
+                cadence = None if audio else CadenceAccumulator(
+                    time_base, {source: values[at] for source, at in rate_at.items()})
+                included[index] = (audio, 1 / (sample_rate.value * time_base.value) if audio and usable else None,
+                                   cadence)
         self.aggregator = DecodedAggregator(metadata.indexes, included)
         self.reader = FrameReader(self.aggregator.add,
                                   subtitle_sections_allowed=selection is DecodeSelection.ALL)
@@ -1152,13 +1170,16 @@ def assemble_observations(metadata, aggregator, metadata_execution, packet_execu
         time_base = metadata.time_base(index)
         packets, skip_examples, discard_examples = aggregator.stream_packets(stream_ref, time_base, completed)
         inclusion, decoded_values, continuity_examples = DecodedInclusion.NOT_REQUESTED, (), ()
+        cadence = presented_steps = grid_tests = ()
         if decoded is not None:
             inclusion = decoded.inclusions[index]
             if inclusion is DecodedInclusion.INCLUDED:
                 decoded_values, continuity_examples = decoded.aggregator.stream_decoded(
                     stream_ref, time_base, values[sample_rate_at], decoded_completed)
+                cadence, presented_steps, grid_tests = decoded.aggregator.stream_cadence(
+                    stream_ref, time_base, decoded_completed)
         streams.append(StreamObservation(stream_ref, values, packets, skip_examples, discard_examples, inclusion,
-                                         decoded_values, continuity_examples))
+                                         decoded_values, continuity_examples, cadence, presented_steps, grid_tests))
     selections = (METADATA_SELECTION, PACKET_SELECTION)
     if decoded is None:
         provenance = Provenance(PROVIDER, metadata.tool_version, selections)

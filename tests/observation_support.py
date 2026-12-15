@@ -1,4 +1,4 @@
-"""Synthetic FFprobe inputs and test-only helpers for stream timing observation tests (issue #29).
+"""Synthetic FFprobe inputs and test-only helpers for stream timing observation tests (issues #29, #33, #35).
 
 Everything here is generated: no media, no real paths. `observation_content` is the identity-independent
 content comparison the specification keeps out of the public API (it replaces every operation with one
@@ -172,6 +172,10 @@ PO2_FIELDS = {
     'Unknown': ('missing_inputs',),
     'PassSelection': ('stream_specifier',),
 }
+# The PO-3 fields both projections drop, by owning class and field name (issue #35, criteria 6 and 7).
+PO3_FIELDS = {
+    'StreamObservation': ('cadence', 'presented_steps', 'grid_tests'),
+}
 # Every dataclass a PO-1 observation set can hold, with its PO-1 fields in order, as PO-1 (merge 981ee43) declared
 # them. ObservationOperation is replaced by a placeholder before its fields are read. Any other dataclass, and any
 # field neither listed here nor named above, fails the projection (PO2-I4).
@@ -201,28 +205,90 @@ PO1_FIELDS = {
     'Provenance': ('provider', 'tool_version', 'passes'),
     'PassSelection': ('kind', 'writer', 'entries'),
 }
+# The frozen PO-2 inventory (merge 6aa62f7): every dataclass a PO-2 observation set can hold, with its fields in
+# order. Written out rather than derived, so that a later change to the contracts cannot widen it silently.
+PO2_INVENTORY = {
+    'StreamTimingObservations': ('operation', 'streams', 'format', 'metadata_execution', 'packet_execution',
+                                 'packet_coverage', 'evidence_outcome', 'provenance', 'decode_selection',
+                                 'decoded_execution', 'decoded_coverage'),
+    'StreamObservation': ('stream', 'metadata', 'packets', 'skip_samples_examples', 'discard_padding_examples',
+                          'decoded_inclusion', 'decoded', 'continuity_examples'),
+    'FormatObservation': ('operation', 'values'),
+    'Reported': ('quantity', 'value', 'raw', 'field', 'pass_ref'),
+    'Measured': ('quantity', 'value', 'pass_ref', 'qualification', 'coordinate'),
+    'Inferred': ('quantity', 'value', 'method', 'inputs', 'qualification', 'coordinate'),
+    'Unknown': ('quantity', 'reason', 'coordinate', 'pass_ref', 'missing_inputs'),
+    'ContributingRecord': ('stream', 'ordinal', 'pts', 'duration'),
+    'ContributingFrame': ('stream', 'ordinal', 'pts', 'duration'),
+    'ContributingAudioFrame': ('stream', 'ordinal', 'pts', 'nb_samples'),
+    'Qualification': ('pass_ref', 'records_considered', 'records_contributing', 'records_skipped', 'skip_reasons'),
+    'SideDataExample': ('ordinal', 'pts', 'value'),
+    'ContinuityExample': ('ordinal', 'pts', 'gap'),
+    'Ticks': ('value', 'time_base'),
+    'RationalTicks': ('value', 'time_base'),
+    'TimeBase': ('value',),
+    'ProviderText': ('text',),
+    'StreamRef': ('operation', 'index'),
+    'PassRef': ('operation', 'kind'),
+    'CoordinateRef': ('operation', 'system', 'stream'),
+    'PassExecution': ('pass_ref', 'attempted', 'started', 'exit_status', 'stderr_line_count', 'stopped',
+                      'structurally_complete_end'),
+    'PacketPassCoverage': ('pass_ref', 'records_encountered', 'records_malformed', 'records_without_stream_index',
+                           'records_malformed_stream_index', 'records_unassigned', 'records_attributed',
+                           'incomplete_record_discarded'),
+    'FramePassCoverage': ('pass_ref', 'records_encountered', 'records_malformed', 'records_without_stream_index',
+                          'records_malformed_stream_index', 'records_unassigned', 'records_not_included',
+                          'records_attributed', 'incomplete_record_discarded', 'subtitle_sections', 'ignored_lines'),
+    'Provenance': ('provider', 'tool_version', 'passes'),
+    'PassSelection': ('kind', 'writer', 'entries', 'stream_specifier'),
+}
 _CONTRACTS_MODULE = 'calculogic_medialab.media_observations'
 
 
-def po1_content(value):
-    """`observation_content` projected onto PO-1's fields: the PO-2 fields above are dropped by name, at any depth.
-    Every dataclass must be a contract class of PO1_FIELDS whose fields are exactly its PO-1 fields with its named
-    PO-2 fields interleaved as declared; anything else raises TypeError. Test helper only."""
+def _dropped(*tables):
+    merged = {}
+    for table in tables:
+        for name, fields in table.items():
+            merged[name] = merged.get(name, ()) + fields
+    return merged
+
+
+_PO1_DROPPED = _dropped(PO2_FIELDS, PO3_FIELDS)
+
+
+def _projection(value, inventory, dropped, what):
+    """`observation_content` projected onto an inventory: the dropped fields are removed by name, at any depth.
+    Every dataclass must be a contract class of the inventory whose fields are exactly its inventory fields with
+    its dropped fields interleaved as declared; anything else raises TypeError."""
     if isinstance(value, ObservationOperation):
         return _OPERATION
     if dataclasses.is_dataclass(value):
         cls = type(value)
         name = cls.__name__
-        if cls.__module__ != _CONTRACTS_MODULE or name not in PO1_FIELDS:
-            raise TypeError(f'Unexpected dataclass {cls.__module__}.{name} in a PO-1 projection')
+        if cls.__module__ != _CONTRACTS_MODULE or name not in inventory:
+            raise TypeError(f'Unexpected dataclass {cls.__module__}.{name} in a {what} projection')
         names = tuple(field.name for field in dataclasses.fields(value))
-        dropped = PO2_FIELDS.get(name, ())
-        kept = tuple(field for field in names if field not in dropped)
-        if kept != PO1_FIELDS[name] or tuple(field for field in names if field in dropped) != dropped:
+        drop = dropped.get(name, ())
+        kept = tuple(field for field in names if field not in drop)
+        if kept != inventory[name] or tuple(field for field in names if field in drop) != drop:
             raise TypeError(f'Unexpected fields on {name}: {names}')
-        return (name,) + tuple((field, po1_content(getattr(value, field))) for field in kept)
+        return (name,) + tuple((field, _projection(getattr(value, field), inventory, dropped, what))
+                               for field in kept)
     if isinstance(value, tuple):
-        return tuple(po1_content(item) for item in value)
+        return tuple(_projection(item, inventory, dropped, what) for item in value)
     if isinstance(value, (enum.Enum, int, str, Fraction, type(None))):
         return value
     raise TypeError(f'Unexpected content type {type(value).__name__}')
+
+
+def po1_content(value):
+    """`observation_content` projected onto PO-1's fields: the PO-2 and PO-3 fields above are dropped by name, at
+    any depth. Every dataclass must be a contract class of PO1_FIELDS with exactly its PO-1 fields and its named
+    later fields interleaved as declared; anything else raises TypeError. Test helper only."""
+    return _projection(value, PO1_FIELDS, _PO1_DROPPED, 'PO-1')
+
+
+def po2_content(value):
+    """`observation_content` projected onto the frozen PO-2 inventory: exactly the PO-3 fields are dropped by name.
+    Any other dataclass or field raises TypeError. Test helper only (issue #35, criterion 7)."""
+    return _projection(value, PO2_INVENTORY, PO3_FIELDS, 'PO-2')

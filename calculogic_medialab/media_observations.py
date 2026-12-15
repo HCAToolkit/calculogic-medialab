@@ -1,6 +1,7 @@
 """Provider-neutral stream timing observation contracts; see docs/ARCHITECTURE.md (media_observations.py).
 
-Issue #29 (PO-1) and issue #33 (PO-2, decoded presentation). Pure values with no I/O. They record what a
+Issue #29 (PO-1), issue #33 (PO-2, decoded presentation) and issue #35 (PO-3, presentation cadence and
+timestamp grids). Pure values with no I/O. They record what a
 provider reported, measured or inferred about a media file, independently of how Media Lab interprets or
 uses it: no source origin (U2), duration fallback, stream identity (U4), stream role (U8), editing or renderer
 eligibility is decided here.
@@ -13,7 +14,7 @@ from dataclasses import dataclass
 from enum import Enum
 from fractions import Fraction
 from .identity import EvidenceCheck, EvidenceOutcome, FileLocator, SizeMtimeEvidence, check_evidence
-from .temporal import OperationScope
+from .temporal import OperationScope, TickGrid
 
 
 class ObservationError(ValueError):
@@ -105,6 +106,26 @@ class Quantity(Enum):
     CONTINUITY_TESTED_BOUNDARIES = ('continuity_tested_boundaries', QuantityKind.COUNT)
     CONTINUITY_UNTESTED_BOUNDARIES = ('continuity_untested_boundaries', QuantityKind.COUNT)
     CONTINUITY_BREAKS = ('continuity_breaks', QuantityKind.COUNT)
+    # Presentation cadence (decoded pass, PO-3): included video streams only, in StreamObservation.cadence.
+    CADENCE_TESTED_STEPS = ('cadence_tested_steps', QuantityKind.COUNT)
+    CADENCE_UNTESTED_STEPS = ('cadence_untested_steps', QuantityKind.COUNT)
+    CADENCE_NON_INCREASING_STEPS = ('cadence_non_increasing_steps', QuantityKind.COUNT)
+    MIN_INCREASING_PRESENTED_STEP = ('min_increasing_presented_step', QuantityKind.LENGTH)
+    MAX_INCREASING_PRESENTED_STEP = ('max_increasing_presented_step', QuantityKind.LENGTH)
+    COMMON_TIMESTAMP_SPACING = ('common_timestamp_spacing', QuantityKind.LENGTH)
+    COMMON_SPACING_OFFSETS = ('common_spacing_offsets', QuantityKind.COUNT)
+    COMMON_SPACING_DISTINCT_OFFSETS = ('common_spacing_distinct_offsets', QuantityKind.COUNT)  # 0, 1 or 2 (2+)
+    CADENCE_STEPS_OUTSIDE_TABLE = ('cadence_steps_outside_table', QuantityKind.COUNT)
+    # Timestamp grid tests (decoded pass, PO-3): one group per GridTest.
+    GRID_EXACT_FRAMES = ('grid_exact_frames', QuantityKind.COUNT)
+    GRID_WITHIN_TICK_FRAMES = ('grid_within_tick_frames', QuantityKind.COUNT)
+    GRID_OFF_POINT_FRAMES = ('grid_off_point_frames', QuantityKind.COUNT)
+    GRID_MAX_ABS_RESIDUAL = ('grid_max_abs_residual', QuantityKind.LENGTH)
+    GRID_REGULAR_STEPS = ('grid_regular_steps', QuantityKind.COUNT)
+    GRID_SKIP_STEPS = ('grid_skip_steps', QuantityKind.COUNT)
+    GRID_SKIPPED_POINTS = ('grid_skipped_points', QuantityKind.COUNT)
+    GRID_REPEATED_POINT_STEPS = ('grid_repeated_point_steps', QuantityKind.COUNT)
+    GRID_BACKWARD_STEPS = ('grid_backward_steps', QuantityKind.COUNT)
     # One packet's pts, used only by side-data examples.
     PACKET_PTS = ('packet_pts', QuantityKind.POSITION)
     # The provider's reduced tool version (provenance).
@@ -145,10 +166,36 @@ DIRECT_DECODED_COUNTS = frozenset((
     Quantity.CONTINUITY_UNTESTED_BOUNDARIES))
 CONTINUITY_QUANTITIES = (
     Quantity.CONTINUITY_TESTED_BOUNDARIES, Quantity.CONTINUITY_UNTESTED_BOUNDARIES, Quantity.CONTINUITY_BREAKS)
-# The declared reported inputs of the input-dependent decoded quantities (the audio end and continuity), in their
-# fixed order. A value of such a quantity that lacks an input names exactly the unknown ones (Unknown.missing_inputs).
+# Presentation cadence and grid groups (PO-3), in canonical order, and their two evidence populations: step values
+# rest on tested steps, frame values on frames with a usable pts.
+CADENCE_QUANTITIES = (
+    Quantity.CADENCE_TESTED_STEPS, Quantity.CADENCE_UNTESTED_STEPS, Quantity.CADENCE_NON_INCREASING_STEPS,
+    Quantity.MIN_INCREASING_PRESENTED_STEP, Quantity.MAX_INCREASING_PRESENTED_STEP, Quantity.COMMON_TIMESTAMP_SPACING,
+    Quantity.COMMON_SPACING_OFFSETS, Quantity.COMMON_SPACING_DISTINCT_OFFSETS, Quantity.CADENCE_STEPS_OUTSIDE_TABLE)
+GRID_FRAME_COUNTS = (Quantity.GRID_EXACT_FRAMES, Quantity.GRID_WITHIN_TICK_FRAMES, Quantity.GRID_OFF_POINT_FRAMES)
+GRID_STEP_COUNTS = (
+    Quantity.GRID_REGULAR_STEPS, Quantity.GRID_SKIP_STEPS, Quantity.GRID_SKIPPED_POINTS,
+    Quantity.GRID_REPEATED_POINT_STEPS, Quantity.GRID_BACKWARD_STEPS)
+GRID_QUANTITIES = GRID_FRAME_COUNTS + (Quantity.GRID_MAX_ABS_RESIDUAL,) + GRID_STEP_COUNTS
+CADENCE_DIRECT_COUNTS = (
+    Quantity.CADENCE_TESTED_STEPS, Quantity.CADENCE_UNTESTED_STEPS, Quantity.CADENCE_NON_INCREASING_STEPS,
+    Quantity.CADENCE_STEPS_OUTSIDE_TABLE, Quantity.COMMON_SPACING_OFFSETS, Quantity.COMMON_SPACING_DISTINCT_OFFSETS)
+STEP_LENGTHS = (Quantity.MIN_INCREASING_PRESENTED_STEP, Quantity.MAX_INCREASING_PRESENTED_STEP)
+STEP_POPULATION = frozenset((
+    Quantity.CADENCE_TESTED_STEPS, Quantity.CADENCE_UNTESTED_STEPS, Quantity.CADENCE_NON_INCREASING_STEPS,
+    Quantity.CADENCE_STEPS_OUTSIDE_TABLE) + STEP_LENGTHS + GRID_STEP_COUNTS)
+FRAME_POPULATION = frozenset((
+    Quantity.COMMON_TIMESTAMP_SPACING, Quantity.COMMON_SPACING_OFFSETS, Quantity.COMMON_SPACING_DISTINCT_OFFSETS,
+    Quantity.GRID_MAX_ABS_RESIDUAL) + GRID_FRAME_COUNTS)
+# The declared reported inputs of the input-dependent decoded quantities, in their fixed order: a closed lookup table
+# (PO-3 generalizes PO-2's single tuple). A value of such a quantity that lacks an input names exactly the unknown ones
+# (Unknown.missing_inputs). For a grid quantity, the inputs are the grid's own rate sources and time_base; which rates
+# are its own is checked by GridTest, the narrowest owner that knows its sources.
 DECODED_INPUTS = (Quantity.SAMPLE_RATE, Quantity.TIME_BASE)
-INPUT_DEPENDENT_QUANTITIES = frozenset((Quantity.CONTINUITY_BREAKS, Quantity.MAX_PRESENTED_END))
+GRID_INPUTS = (Quantity.R_FRAME_RATE, Quantity.AVG_FRAME_RATE, Quantity.TIME_BASE)
+DECLARED_INPUTS = {Quantity.CONTINUITY_BREAKS: DECODED_INPUTS, Quantity.MAX_PRESENTED_END: DECODED_INPUTS,
+                   **{quantity: GRID_INPUTS for quantity in GRID_QUANTITIES}}
+INPUT_DEPENDENT_QUANTITIES = frozenset(DECLARED_INPUTS)
 
 
 class UnknownReason(Enum):
@@ -201,6 +248,29 @@ class DecodedInclusion(Enum):
     EXCLUDED_BY_SELECTION = 'excluded_by_selection'  # audio_only, and the stream is not audio
     NOT_APPLICABLE = 'not_applicable'                # subtitle, data or attachment
     INCLUDED = 'included'                            # audio, or video under all
+
+
+class GridRateSource(Enum):
+    """A candidate rate a grid is tested against: a closed extension point (no owner-asserted rate yet)."""
+    R_FRAME_RATE = 'r_frame_rate'
+    AVG_FRAME_RATE = 'avg_frame_rate'
+
+    @property
+    def quantity(self):
+        return Quantity.R_FRAME_RATE if self is GridRateSource.R_FRAME_RATE else Quantity.AVG_FRAME_RATE
+
+
+class GridAnchor(Enum):
+    """The phase assumption of a grid test, recorded explicitly. Other anchors depend on U2 and are not tested."""
+    FIRST_PRESENTED_PTS = 'first_presented_pts'
+
+
+class GridExampleKind(Enum):
+    """Declaration order is the order of examples within a GridTest."""
+    SKIP = 'skip'                      # the later frame of a step that advanced by more than one point
+    OFF_POINT = 'off_point'            # a frame at least one tick from its nearest point
+    REPEATED_POINT = 'repeated_point'  # the later frame of a step that advanced by 0 points
+    BACKWARD = 'backward'              # the later frame of a step that advanced by a negative number of points
 
 
 class StopReason(Enum):
@@ -361,16 +431,17 @@ class Unknown:
             if references:
                 _fail('Only input_unavailable carries missing inputs')
             return
-        if self.quantity not in INPUT_DEPENDENT_QUANTITIES:
+        declared = DECLARED_INPUTS.get(self.quantity)
+        if declared is None:
             _fail(f'{self.quantity.label} has no declared inputs, so it cannot be input_unavailable')
         if not references:
             _fail('input_unavailable names at least one missing input')
         previous = -1
         for item in references:
             if type(item) is not tuple or len(item) != 2 or not isinstance(item[0], StreamRef) \
-                    or item[1] not in DECODED_INPUTS:
+                    or item[1] not in declared:
                 _fail('Expected each missing input as a (StreamRef, declared input Quantity) pair')
-            order = DECODED_INPUTS.index(item[1])
+            order = declared.index(item[1])
             if order <= previous:
                 _fail('Missing inputs must be unique and in their declared order')
             previous = order
@@ -438,6 +509,26 @@ class RationalTicks:
 
 
 @dataclass(frozen=True)
+class RationalTickLength:
+    """An exact non-negative rational length in ticks with a usable time base (PO-3): only the measured value of
+    grid_max_abs_residual. Not a position, never compared with one; a bare Fraction length means reported seconds."""
+    value: Fraction
+    time_base: TimeBase
+
+    def __post_init__(self):
+        if type(self.value) is not Fraction:
+            _fail('Expected an exact Fraction (not an int, float or bool) for a rational tick length')
+        if self.value < 0:
+            _fail('Expected a non-negative rational tick length')
+        if not isinstance(self.time_base, TimeBase):
+            _fail('Expected a usable TimeBase for a rational tick length')
+
+    @property
+    def seconds(self):
+        return self.value * self.time_base.value
+
+
+@dataclass(frozen=True)
 class ProviderText:
     """A provider string kept as written, beside its parsed value; retained only after validation."""
     text: str
@@ -448,11 +539,13 @@ class ProviderText:
 
 def _check_value(quantity, value, *, reported, inferred=False):
     """The kind rule: which value types each kind accepts. Lengths and counts are non-negative. RationalTicks is
-    accepted only for an inferred position."""
+    accepted only for an inferred position, and RationalTickLength only for the measured grid_max_abs_residual."""
     kind = quantity.kind
     if kind is QuantityKind.POSITION:
         ok = isinstance(value, Ticks) or (reported and isinstance(value, Fraction)) or (
             inferred and isinstance(value, RationalTicks))
+    elif quantity is Quantity.GRID_MAX_ABS_RESIDUAL:  # only a measured residual (PO3-I2)
+        ok = isinstance(value, RationalTickLength) and not reported and not inferred
     elif kind is QuantityKind.LENGTH:
         ok = (isinstance(value, Ticks) and value.value >= 0) or (
             isinstance(value, Fraction) and value >= 0)
@@ -752,7 +845,8 @@ def _value_pass_ref(value):
 def _value_ticks(value):
     """Every Ticks or RationalTicks inside an observed value, including record evidence."""
     found = []
-    if isinstance(value, (Reported, Measured, Inferred)) and isinstance(value.value, (Ticks, RationalTicks)):
+    if isinstance(value, (Reported, Measured, Inferred)) and isinstance(
+            value.value, (Ticks, RationalTicks, RationalTickLength)):
         found.append(value.value)
     if isinstance(value, Inferred):
         for item in value.inputs:
@@ -835,6 +929,143 @@ class ContinuityExample:
 
 
 MAX_CONTINUITY_EXAMPLES = 3
+
+
+# --- Presentation cadence and timestamp grids (PO-3) ---------------------------------------------------------
+
+MAX_STEP_TABLE_ENTRIES = 8
+MAX_GRID_EXAMPLES_PER_KIND = 3
+
+
+@dataclass(frozen=True)
+class PresentedStepCount:
+    """One step table entry: a signed step in ticks and how many tested steps had it (at least one)."""
+    step: int
+    steps: int
+
+    def __post_init__(self):
+        _integer(self.step, 'a presented step')
+        _integer(self.steps, 'a step count', minimum=1)
+
+
+@dataclass(frozen=True)
+class GridExample:
+    """One of the first three occurrences of a grid departure kind. The frame is the later frame of the step for
+    skip, repeated_point and backward, and the frame itself for off_point; point and residual are that frame's
+    nearest grid point and exact residual in ticks. No cause is assigned."""
+    kind: GridExampleKind
+    ordinal: int
+    pts: Ticks
+    point: int
+    residual: Fraction
+    skipped_points: int
+
+    def __post_init__(self):
+        _member(self.kind, GridExampleKind, 'a grid example kind')
+        _integer(self.ordinal, 'a frame ordinal', minimum=0)
+        if not isinstance(self.pts, Ticks):
+            _fail('Expected Ticks as a grid example pts')
+        _integer(self.point, 'a grid point')
+        if type(self.residual) is not Fraction:
+            _fail('Expected an exact Fraction as a grid example residual')
+        _integer(self.skipped_points, 'skipped points', minimum=0)
+        if (self.skipped_points >= 1) != (self.kind is GridExampleKind.SKIP):
+            _fail('A grid example skips at least one point exactly when it is a skip')
+        if self.kind is GridExampleKind.OFF_POINT and abs(self.residual) < 1:
+            _fail('An off-point grid example is at least one tick from its point')
+
+
+# The count each example kind accompanies: min(3, count) examples when it is measured, none otherwise.
+_EXAMPLE_COUNTS = {GridExampleKind.SKIP: Quantity.GRID_SKIP_STEPS,
+                   GridExampleKind.OFF_POINT: Quantity.GRID_OFF_POINT_FRAMES,
+                   GridExampleKind.REPEATED_POINT: Quantity.GRID_REPEATED_POINT_STEPS,
+                   GridExampleKind.BACKWARD: Quantity.GRID_BACKWARD_STEPS}
+
+
+@dataclass(frozen=True)
+class GridTest:
+    """How one included video stream's presented timestamps sit against one candidate grid: the rate sources that
+    define it (both, when both rates are reported and equal), its anchor, the grid group and bounded examples.
+    Construction checks what relates only to the grid's own values; the stream checks rates, anchor, time base,
+    cadence and qualifications (the narrowest owners that hold those inputs)."""
+    sources: tuple
+    anchor: GridAnchor
+    values: tuple
+    examples: tuple = ()
+
+    def __post_init__(self):
+        sources = _tuple(self.sources, 'grid sources')
+        if not sources:
+            _fail('A grid test names at least one rate source')
+        order = list(GridRateSource)
+        previous = -1
+        for source in sources:
+            _member(source, GridRateSource, 'a grid rate source')
+            if order.index(source) <= previous:
+                _fail('Grid sources must be unique and in declaration order')
+            previous = order.index(source)
+        _member(self.anchor, GridAnchor, 'a grid anchor')
+        _check_group(self.values, GRID_QUANTITIES, 'grid')
+        own_inputs = {source.quantity for source in sources} | {Quantity.TIME_BASE}
+        for value in self.values:
+            if not isinstance(value, (Measured, Unknown)):
+                _fail(f'Grid {value.quantity.label} is measured or unknown')
+            if isinstance(value, Unknown):
+                if value.reason not in _DECODED_UNKNOWN_REASONS:
+                    _fail(f'Grid {value.quantity.label} cannot be unknown as {value.reason.value}')
+                if any(quantity not in own_inputs for _, quantity in value.missing_inputs):
+                    _fail(f'Grid {value.quantity.label} names a rate that is not one of its sources')
+        self._check_counts()
+        self._check_examples()
+
+    def get(self, quantity):
+        for value in self.values:
+            if value.quantity is quantity:
+                return value
+        raise KeyError(quantity.label)
+
+    def _measured(self, *quantities):
+        """The measured values of the quantities, or None when any of them is not measured."""
+        values = [self.get(quantity) for quantity in quantities]
+        return None if any(not isinstance(v, Measured) for v in values) else [v.value for v in values]
+
+    def _check_counts(self):
+        """Identities between this grid's own measured values; unknown values take part in none."""
+        skips = self._measured(Quantity.GRID_SKIP_STEPS, Quantity.GRID_SKIPPED_POINTS)
+        if skips is not None:
+            skip_steps, skipped_points = skips
+            if skipped_points < skip_steps or (skip_steps == 0 and skipped_points):
+                _fail('Skipped grid points do not account for the skip steps')
+        frames = self._measured(Quantity.GRID_WITHIN_TICK_FRAMES, Quantity.GRID_OFF_POINT_FRAMES,
+                                Quantity.GRID_MAX_ABS_RESIDUAL)
+        if frames is not None:
+            within, off_point, residual = frames
+            if (residual.value == 0) != (within == 0 and off_point == 0):
+                _fail('The maximum residual is 0 exactly when no frame is off its grid point')
+            if (residual.value < 1) != (off_point == 0):
+                _fail('The maximum residual is below one tick exactly when no frame is off point')
+
+    def _check_examples(self):
+        examples = _tuple(self.examples, 'grid examples')
+        kinds = list(GridExampleKind)
+        previous = None
+        for example in examples:
+            if not isinstance(example, GridExample):
+                _fail('Expected GridExample items as grid examples')
+            key = (kinds.index(example.kind), example.ordinal)
+            if previous is not None and key <= previous:
+                _fail('Expected grid examples unique and ordered by kind, then ordinal')
+            previous = key
+        for kind, quantity in _EXAMPLE_COUNTS.items():
+            count = self.get(quantity)
+            expected = min(MAX_GRID_EXAMPLES_PER_KIND, count.value) if isinstance(count, Measured) else 0
+            if sum(1 for example in examples if example.kind is kind) != expected:
+                _fail(f'Expected the first {expected} {kind.value} grid examples')
+        residual = self.get(Quantity.GRID_MAX_ABS_RESIDUAL)
+        if examples and not isinstance(residual, Measured):
+            _fail('Grid examples need a measured maximum residual')
+        if any(abs(example.residual) > residual.value.value for example in examples):
+            _fail('A grid example residual exceeds the maximum residual')
 _NOT_APPLICABLE_CODEC_TYPES = frozenset(('subtitle', 'data', 'attachment'))
 
 
@@ -871,7 +1102,8 @@ def _check_examples(examples, what):
 @dataclass(frozen=True)
 class StreamObservation:
     """What one stream of one operation reported (metadata pass), what its packets showed (packet pass) and, when
-    included, what the decoder presented (decoded pass)."""
+    included, what the decoder presented (decoded pass). An included video stream also holds its presentation
+    cadence, step table and grid tests (PO-3); every other stream holds none."""
     stream: StreamRef
     metadata: tuple
     packets: tuple
@@ -880,6 +1112,9 @@ class StreamObservation:
     decoded_inclusion: DecodedInclusion = DecodedInclusion.NOT_REQUESTED
     decoded: tuple = ()
     continuity_examples: tuple = ()
+    cadence: tuple = ()
+    presented_steps: tuple = ()
+    grid_tests: tuple = ()
 
     def __post_init__(self):
         if not isinstance(self.stream, StreamRef):
@@ -889,13 +1124,15 @@ class StreamObservation:
         _check_examples(self.skip_samples_examples, 'skip_samples examples')
         _check_examples(self.discard_padding_examples, 'discard_padding examples')
         _member(self.decoded_inclusion, DecodedInclusion, 'a decoded inclusion')
+        self._check_cadence_shape()  # before anything reads a cadence or grid value (PO3-I1)
         self._check_decoded_shape()
         self._check_consistency()
         self._check_variants()
         self._check_decoded()
+        self._check_cadence()
 
     def get(self, quantity):
-        for value in self.metadata + self.packets + self.decoded:
+        for value in self.metadata + self.packets + self.decoded + self.cadence:
             if value.quantity is quantity:
                 return value
         raise KeyError(quantity.label)
@@ -911,6 +1148,40 @@ class StreamObservation:
         """The stream's reported TimeBase, or the Unknown that stands for it."""
         value = self.metadata[STREAM_METADATA_QUANTITIES.index(Quantity.TIME_BASE)]
         return value.value if isinstance(value, Reported) else Unknown(Quantity.TIME_BASE, value.reason)
+
+    @property
+    def is_included_video(self):
+        """True for a stream included in the decoded pass whose reported codec_type is video (PO-3 scope)."""
+        if self.decoded_inclusion is not DecodedInclusion.INCLUDED:
+            return False
+        codec_type = self._metadata_value(Quantity.CODEC_TYPE)
+        return isinstance(codec_type, Reported) and codec_type.value == 'video'
+
+    def _metadata_value(self, quantity):
+        """A stream metadata value read from the metadata group alone, which construction validates first: checks
+        that run before the other groups are validated read through this, never through `get` (PO3-I1)."""
+        return self.metadata[STREAM_METADATA_QUANTITIES.index(quantity)]
+
+    def grid_inputs_usable(self, grid_test):
+        """True when the grid's own rate sources and the stream's time_base are all reported."""
+        return not self._grid_missing_inputs(grid_test)
+
+    def grid_period(self, grid_test):
+        """The grid's exact period in ticks, 1 / (rate * time_base), or None when an input is unknown. Derived from
+        the referenced rate and the reported time base; never stored."""
+        if not self.grid_inputs_usable(grid_test):
+            return None
+        rate = self.get(grid_test.sources[0].quantity).value
+        return 1 / (rate * self.time_base.value)
+
+    def _grid_missing_inputs(self, grid_test):
+        own = {source.quantity for source in grid_test.sources} | {Quantity.TIME_BASE}
+        return tuple((self.stream, quantity) for quantity in GRID_INPUTS
+                     if quantity in own and not isinstance(self.get(quantity), Reported))
+
+    def _cadence_values(self):
+        """Every cadence and grid value of the stream, in canonical order."""
+        return self.cadence + tuple(value for grid in self.grid_tests for value in grid.values)
 
     def _check_variants(self):
         """Which variants and unknown reasons each group can hold, and the availability rule within a stream."""
@@ -1057,15 +1328,207 @@ class StreamObservation:
             if not example.pts.usable or example.pts.time_base != self.time_base:
                 _fail('A continuity example has ticks outside the stream\'s usable time base')
 
+    def _check_cadence_shape(self):
+        """The three PO-3 fields' containers and element types (PO3-I1). Runs before any check that reads a
+        cadence or grid value; it reads only the reported metadata (codec_type and the rates)."""
+        cadence = _tuple(self.cadence, 'cadence values')
+        table = _tuple(self.presented_steps, 'presented steps')
+        grids = _tuple(self.grid_tests, 'grid tests')
+        if not self.is_included_video:
+            if cadence or table or grids:
+                _fail('Only an included video stream has cadence values, presented steps or grid tests')
+            return
+        _check_group(cadence, CADENCE_QUANTITIES, 'cadence')
+        for entry in table:
+            if not isinstance(entry, PresentedStepCount):
+                _fail('Expected PresentedStepCount items as presented steps')
+        self._check_grid_sources(grids)
+
+    def _check_cadence(self):
+        """Presentation cadence and grid tests (PO-3, section 3.11), after their shape: variants, availability,
+        identities between measured values, example arithmetic and qualification agreement."""
+        if not self.is_included_video:
+            return
+        cadence, table, grids = self.cadence, self.presented_steps, self.grid_tests
+        for value in self._cadence_values():
+            if not isinstance(value, (Measured, Unknown)):
+                _fail(f'{value.quantity.label} is measured or unknown')
+            if isinstance(value, Unknown) and value.reason not in _DECODED_UNKNOWN_REASONS:
+                _fail(f'{value.quantity.label} cannot be unknown as {value.reason.value}')
+        for value in cadence:
+            if value.quantity in STEP_LENGTHS + (Quantity.COMMON_TIMESTAMP_SPACING,) and \
+                    isinstance(value, Measured) and (not isinstance(value.value, Ticks) or value.value.value <= 0):
+                _fail(f'{value.quantity.label} is a positive number of Ticks')
+        if isinstance(self.get(Quantity.FRAME_COUNT), Unknown):
+            # A failed stream (an incomplete pass with no frames): every value is unknown as failed.
+            if not all(isinstance(v, Unknown) and v.reason is UnknownReason.FAILED for v in self._cadence_values()):
+                _fail('Cadence and grid values of a failed stream are unknown as failed')
+            if table or any(grid.examples for grid in grids):
+                _fail('A failed stream has no presented steps or grid examples')
+            return
+        frame_count = self.get(Quantity.FRAME_COUNT).value
+        for value in self._cadence_values():
+            if isinstance(value, Measured) and value.qualification.records_considered != frame_count:
+                _fail(f'{value.quantity.label} considers a number of records other than the frame count')
+        pts_quality = self.get(Quantity.TESTED_PRESENTED_PTS_PAIRS).qualification
+        usable = pts_quality.records_contributing
+        self._check_cadence_counts(frame_count, usable, table)
+        tested = self.get(Quantity.CADENCE_TESTED_STEPS).value
+        for grid in grids:
+            self._check_grid(grid, usable, tested)
+        self._check_populations(pts_quality, tested, frame_count)
+
+    def _check_grid_sources(self, grids):
+        """One or two grid tests that partition the rate sources; two sources share one exactly when both rates
+        are reported and equal. Ordered by their first source."""
+        if not 1 <= len(grids) <= 2:
+            _fail('An included video stream has one or two grid tests')
+        for grid in grids:
+            if not isinstance(grid, GridTest):
+                _fail('Expected GridTest items as grid tests')
+        sources = [source for grid in grids for source in grid.sources]
+        if sources != list(GridRateSource):
+            _fail('Grid tests partition the rate sources, ordered by their first source')
+        rates = [self._metadata_value(source.quantity) for source in GridRateSource]
+        shared = all(isinstance(rate, Reported) for rate in rates) and rates[0].value == rates[1].value
+        if (len(grids) == 1) != shared:
+            _fail('Two rate sources share a grid test exactly when both are reported and equal')
+
+    def _check_cadence_counts(self, frame_count, usable, table):
+        """Cadence availability and identities (sections 3.9 and 3.11)."""
+        for quantity in CADENCE_DIRECT_COUNTS:
+            if not isinstance(self.get(quantity), Measured):
+                _fail(f'{quantity.label} of a stream with a decoded frame count is measured')
+        tested, untested, non_increasing, outside, offsets, distinct = (
+            self.get(quantity).value for quantity in CADENCE_DIRECT_COUNTS)
+        if tested + untested != max(frame_count - 1, 0):
+            _fail('Tested and untested steps do not account for every step between consecutive frames')
+        if tested > max(usable - 1, 0):  # a tested step joins two usable timestamps (PO3-I3)
+            _fail('Tested steps exceed the steps between usable timestamps')
+        if non_increasing > tested:
+            _fail('Non-increasing steps exceed the tested steps')
+        if len(table) > MAX_STEP_TABLE_ENTRIES:
+            _fail(f'Expected at most {MAX_STEP_TABLE_ENTRIES} presented step entries')
+        if any(b.step <= a.step for a, b in zip(table, table[1:])):
+            _fail('Expected presented steps unique and in increasing step order')
+        if sum(entry.steps for entry in table) + outside != tested:
+            _fail('The step table and the steps outside it do not account for every tested step')
+        if bool(table) != (tested > 0):
+            _fail('The step table is non-empty exactly when a step was tested')
+        if outside and len(table) != MAX_STEP_TABLE_ENTRIES:  # new values go outside only when it is full (PO3-I3)
+            _fail(f'Steps outside the table need all {MAX_STEP_TABLE_ENTRIES} table entries')
+        retained = sum(entry.steps for entry in table if entry.step <= 0)
+        if not retained <= non_increasing <= retained + outside:
+            _fail('The non-increasing steps contradict the step table and the steps outside it')
+        lengths = [self.get(quantity) for quantity in STEP_LENGTHS]
+        increasing = tested - non_increasing > 0
+        for value in lengths:
+            if isinstance(value, Measured) != increasing:
+                _fail(f'{value.quantity.label} is measured exactly when an increasing step was tested')
+        if increasing:
+            smallest, largest = (value.value.value for value in lengths)
+            if smallest > largest:
+                _fail('The smallest increasing step exceeds the largest')
+            if any(entry.step > 0 and not smallest <= entry.step <= largest for entry in table):
+                _fail('A positive table step lies outside the increasing step extrema')
+        if offsets > max(usable - 1, 0):
+            _fail('Common spacing offsets exceed the usable timestamps after the anchor')
+        if distinct > min(2, offsets) or (distinct == 0) != (offsets == 0) or (offsets == 1 and distinct != 1):
+            _fail('Distinct spacing offsets do not agree with the spacing offsets')
+        spacing = self.get(Quantity.COMMON_TIMESTAMP_SPACING)
+        if isinstance(spacing, Measured) != (offsets >= 1):
+            _fail('The common timestamp spacing is measured exactly when a nonzero offset was observed')
+        if isinstance(spacing, Measured) and any(entry.step % spacing.value.value for entry in table):
+            _fail('A table step is not a multiple of the common timestamp spacing')
+
+    def _check_grid(self, grid, usable, tested):
+        """One grid test's availability (section 3.9), its identities with the cadence (3.11) and its examples."""
+        missing = self._grid_missing_inputs(grid)
+        for value in grid.values:
+            if isinstance(value, Unknown) and value.reason is UnknownReason.INPUT_UNAVAILABLE \
+                    and value.missing_inputs != missing:
+                _fail(f'{value.quantity.label} must name exactly the unknown inputs of its grid')
+        for quantity in GRID_QUANTITIES:
+            value = grid.get(quantity)
+            if quantity in GRID_STEP_COUNTS:
+                evidence, measured = tested > 0, not missing or tested == 0
+            elif quantity in GRID_FRAME_COUNTS:
+                evidence, measured = usable > 0, not missing or usable == 0
+            else:
+                evidence, measured = usable > 0, not missing and usable > 0
+            if measured:
+                if not isinstance(value, Measured):
+                    _fail(f'{quantity.label} is measured when its evidence and inputs allow')
+            elif evidence and missing:
+                if not isinstance(value, Unknown) or value.reason is not UnknownReason.INPUT_UNAVAILABLE:
+                    _fail(f'{quantity.label} is input_unavailable when evidence exists and an input is unknown')
+            elif not isinstance(value, Unknown) or value.reason is UnknownReason.INPUT_UNAVAILABLE:
+                _fail(f'{quantity.label} without evidence is insufficient_records or failed')
+        frames = grid._measured(*GRID_FRAME_COUNTS)
+        if frames is not None and sum(frames) != usable:
+            _fail('Grid frame counts do not account for every frame with a usable pts')
+        steps = grid._measured(Quantity.GRID_REGULAR_STEPS, Quantity.GRID_SKIP_STEPS,
+                               Quantity.GRID_REPEATED_POINT_STEPS, Quantity.GRID_BACKWARD_STEPS)
+        if steps is not None:
+            regular, skip, repeated, backward = steps
+            if regular + skip + repeated + backward != tested:
+                _fail('Grid step counts do not account for every tested step')
+            non_increasing = self.get(Quantity.CADENCE_NON_INCREASING_STEPS).value
+            if not backward <= non_increasing <= repeated + backward:
+                _fail('Grid step counts contradict the non-increasing steps')
+        period = self.grid_period(grid)
+        residual = grid.get(Quantity.GRID_MAX_ABS_RESIDUAL)
+        if isinstance(residual, Measured):
+            if residual.value.time_base != self.time_base:
+                _fail('The maximum residual uses a time base other than the stream time base')
+            if residual.value.value > period / 2:
+                _fail('The maximum residual exceeds half a grid period')
+        if grid.examples:
+            if period is None:
+                _fail('Grid examples need usable grid inputs')
+            anchor = self.get(Quantity.FIRST_PRESENTED_PTS)
+            if not isinstance(anchor, Measured):
+                _fail('Grid examples need a measured anchor')
+            tick_grid = TickGrid(period)
+            for example in grid.examples:
+                if example.pts.time_base != self.time_base:
+                    _fail('A grid example has ticks in a time base other than the stream time base')
+                if tick_grid.locate(example.pts.value - anchor.value.value) != (example.point, example.residual):
+                    _fail('A grid example point or residual does not follow from its pts, the anchor and the grid')
+
+    def _check_populations(self, pts_quality, tested, frame_count):
+        """One qualification per evidence population: steps (contributing = tested steps) and frames (exactly the
+        qualification of PO-2's tested_presented_pts_pairs, which PO-3 reads and does not change)."""
+        step_quality = None
+        for value in self._cadence_values():
+            if not isinstance(value, Measured):
+                continue
+            if value.quantity in FRAME_POPULATION:
+                if value.qualification != pts_quality:
+                    _fail(f'{value.quantity.label} is not qualified as the frames with a usable pts')
+                continue
+            if step_quality is None:
+                step_quality = value.qualification
+                if step_quality.records_contributing != tested:
+                    _fail(f'{value.quantity.label} counts contributing frames other than the tested steps')
+                # the first frame has no incoming step: exactly one first_frame skip when frames exist (PO3-I3)
+                if dict(step_quality.skip_reasons).get(SkipReason.FIRST_FRAME, 0) != min(frame_count, 1):
+                    _fail('The step qualification needs exactly one first_frame skip when the stream has frames')
+            elif value.qualification != step_quality:
+                _fail(f'{value.quantity.label} has a step qualification other than the stream\'s')
+
     def _check_consistency(self):
         operation = self.stream.operation
         expected_tb = self.time_base
+        cadence_values = self._cadence_values()  # PO-3 values always name their pass (PO3-I2)
         for group, kind in ((self.metadata, PassKind.METADATA), (self.packets, PassKind.PACKETS),
-                            (self.decoded, PassKind.DECODED)):
+                            (self.decoded, PassKind.DECODED), (cadence_values, PassKind.DECODED)):
             for value in group:
                 if any(op != operation for op in _value_operations(value)):
                     _fail(f'{value.quantity.label} references another operation')
                 ref = _value_pass_ref(value)
+                if ref is None and group is cadence_values:
+                    _fail(f'{value.quantity.label} names no pass; cadence and grid values name the decoded pass')
                 if ref is not None and ref.kind is not kind:
                     _fail(f'{value.quantity.label} names the {ref.kind.value} pass, not the {kind.value} pass')
                 if isinstance(value, (Measured, Inferred)) and value.qualification.pass_ref.kind is not kind:
@@ -1373,7 +1836,7 @@ class StreamTimingObservations:
                     _fail(f'Stream {stream.stream.index}: a frame_count of 0 needs a completed decoded pass')
         excluded = UnknownReason.FAILED if completed else UnknownReason.INSUFFICIENT_RECORDS
         for stream in self.streams:
-            for value in stream.decoded:
+            for value in stream.decoded + stream._cadence_values():
                 if isinstance(value, Unknown) and value.reason is excluded:
                     _fail(f'{value.quantity.label} is {excluded.value} although the decoded pass '
                           f'{"completed" if completed else "did not complete"}')

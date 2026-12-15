@@ -193,6 +193,54 @@ class FrameGrid:
         return result(outcome, cells=(first, last), start_residual=residuals[0], end_residual=residuals[1])
 
 
+# Tick grids (issue #35, PO-3). Contract: docs/ARCHITECTURE.md (temporal.py) and the issue's revision 4
+# specification, section 3.3. Provider ticks have no source domain (U2), so this is not a FrameGrid
+# operation: it locates an integer tick offset relative to its nearest grid point, not a cell.
+
+@dataclass(frozen=True)
+class TickGrid:
+    """Grid points every `period` ticks from offset 0, with signed, unclamped point indices.
+
+    Residuals are kept as integers scaled by `scale` (the period's denominator), so a caller can compare
+    and accumulate them exactly without building a Fraction per frame; `residual_of` gives the Fraction."""
+    period: Fraction
+
+    def __post_init__(self):
+        # Messages quote no value (PO1-R4), unlike the older temporal values above.
+        if not (isinstance(self.period, Fraction) or type(self.period) is int):
+            raise ValueError('Expected an exact tick period (int or Fraction)')
+        period = Fraction(self.period)
+        if period <= 0:
+            raise ValueError('Expected a strictly positive exact tick period')
+        object.__setattr__(self, 'period', period)
+
+    @property
+    def scale(self):
+        """Scaled residuals are residual ticks times this; one tick is `scale` scaled units."""
+        return self.period.denominator
+
+    def locate_scaled(self, offset):
+        """(point, scaled residual) for an integer tick offset. point = floor(offset / period + 1/2), so an
+        exact halfway tie goes to the later point; residual = offset - point * period, in [-period/2,
+        period/2), returned times `scale`."""
+        if type(offset) is not int:
+            raise ValueError('Expected an integer tick offset')
+        num, den = self.period.numerator, self.period.denominator
+        point = (2 * offset * den + num) // (2 * num)
+        return point, offset * den - point * num
+
+    def residual_of(self, scaled):
+        """The exact residual in ticks of an integer scaled residual (as `locate_scaled` returns it)."""
+        if type(scaled) is not int:
+            raise ValueError('Expected an integer scaled residual')
+        return Fraction(scaled, self.period.denominator)
+
+    def locate(self, offset):
+        """(point, residual) with the residual as an exact Fraction of ticks."""
+        point, scaled = self.locate_scaled(offset)
+        return point, self.residual_of(scaled)
+
+
 # Time domains (issue #24, S5d). Contract: docs/ARCHITECTURE.md (temporal.py) and
 # docs/TEMPORAL_AND_MEDIA_IDENTITY.md sections 3.1, 3.2 and 3.7. Temporal values treat a domain key as an
 # opaque comparable value and do not depend on identity or provider modules.
