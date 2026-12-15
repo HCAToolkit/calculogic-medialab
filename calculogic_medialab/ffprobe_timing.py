@@ -75,7 +75,8 @@ PACKET_SELECTION = PassSelection(
 
 
 # The decoded pass (PO-2): one frame selection, with a stream specifier for audio-only decoding. No side-data,
-# tag, log or subtitle field is requested; pkt_duration (removed in FFprobe 7) and no frame-level sample rate.
+# tag, log or subtitle field is requested, nor pkt_duration (absent from FFprobe 7 on). No tested version writes
+# a frame-level sample rate.
 FRAME_FIELDS = ('stream_index', 'pts', 'best_effort_timestamp', 'duration', 'nb_samples')
 _FRAME_ENTRIES = 'frame=' + ','.join(FRAME_FIELDS)
 DECODED_SELECTIONS = {
