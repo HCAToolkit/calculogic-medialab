@@ -866,6 +866,13 @@ class StreamTimingObservations:
                 if isinstance(value, Unknown) and value.reason is excluded:
                     _fail(f'{value.quantity.label} is {excluded.value} although the packet pass '
                           f'{"completed" if self.packet_execution.completed else "did not complete"}')
+        # Zero counts need a completed pass: an empty stream of an incomplete pass is Unknown(failed). The set is
+        # the narrowest owner that holds both the stream and the packet pass execution (issue #31).
+        if not self.packet_execution.completed:
+            for stream in self.streams:
+                count = stream.get(Quantity.PACKET_COUNT)
+                if isinstance(count, Measured) and count.value == 0:
+                    _fail(f'Stream {stream.stream.index}: a packet_count of 0 needs a completed packet pass')
 
     def stream(self, index):
         for stream in self.streams:

@@ -348,6 +348,50 @@ class ReviewReferenceTests(unittest.TestCase):
                                                                        incomplete_record_discarded=True))
 
 
+class ZeroCountAvailabilityTests(unittest.TestCase):
+    """Issue #31: zero counts need a completed packet pass, enforced at construction of the observation set."""
+
+    def two_streams(self, *records, exit_status=0):
+        return observe(metadata_json(stream(0), stream(1, 'audio', 'aac', sample_rate='48000', channels=2)),
+                       packets(*records), exit_status=exit_status)
+
+    def test_measured_zero_count_with_an_incomplete_packet_pass_is_rejected(self):
+        # Built consistently around the wrong assumption: the empty stream's positions are failed (allowed in
+        # an incomplete pass), its counts Measured(0) with matching qualifications, and coverage balanced.
+        completed = self.two_streams(packet(0, 0, 0, 33))
+        audio = completed.streams[1]
+        self.assertEqual(Measured, type(audio.get(Quantity.PACKET_COUNT)))
+        self.assertEqual(0, audio.get(Quantity.PACKET_COUNT).value)
+        failed = tuple(dataclasses.replace(v, reason=UnknownReason.FAILED)
+                       if isinstance(v, Unknown) else v for v in audio.packets)
+        audio = dataclasses.replace(audio, packets=failed)
+        incomplete = dataclasses.replace(completed.packet_execution, exit_status=2)
+        self.assertFalse(incomplete.completed)
+        with self.assertRaisesRegex(ObservationError, r'packet_count of 0 needs a completed packet pass'):
+            dataclasses.replace(completed, streams=(completed.streams[0], audio), packet_execution=incomplete)
+
+    def test_positive_measured_count_with_an_incomplete_packet_pass_is_accepted(self):
+        o = self.two_streams(packet(0, 0, 0, 33), packet(1, -21, -21, 21), exit_status=2)
+        self.assertFalse(o.packet_execution.completed)
+        for s in o.streams:
+            self.assertEqual(Measured, type(s.get(Quantity.PACKET_COUNT)))
+            self.assertEqual(1, s.get(Quantity.PACKET_COUNT).value)
+
+    def test_measured_zero_count_with_a_completed_packet_pass_is_accepted(self):
+        o = self.two_streams(packet(0, 0, 0, 33))
+        self.assertTrue(o.packet_execution.completed)
+        count = o.streams[1].get(Quantity.PACKET_COUNT)
+        self.assertEqual((Measured, 0), (type(count), count.value))
+        self.assertEqual(UnknownReason.INSUFFICIENT_RECORDS, o.streams[1].get(Quantity.MIN_PTS).reason)
+
+    def test_empty_stream_of_an_incomplete_packet_pass_is_failed_throughout(self):
+        o = self.two_streams(packet(0, 0, 0, 33), exit_status=2)
+        self.assertFalse(o.packet_execution.completed)
+        self.assertEqual(Measured, type(o.streams[0].get(Quantity.PACKET_COUNT)))
+        for value in o.streams[1].packets:
+            self.assertEqual((Unknown, UnknownReason.FAILED), (type(value), value.reason))
+
+
 class ComparisonTests(unittest.TestCase):
     """Criterion 4: comparisons are defined for measured and inferred positions only."""
 
