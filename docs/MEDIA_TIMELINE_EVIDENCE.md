@@ -10,6 +10,8 @@
 - **Probe revision 3.** The review of revision 2 (commit `5919740`) found two more method defects: the window budget was per stream instead of per recording, and native comparisons did not account for failed or incomplete passes. Section 7.2 lists them and their corrections. F1–F6 were probed again; every measured value was unchanged. R1 was collected with revision 2 and stays valid (section 7.2).
 - **Revision 4 and review corrections.** The review of the PR at `553743d` found that the alignment summary lost the sign of the audio–video offset, that F2 and F5 were missing from the candidate table, that the follow-ups had no bounded scope, that R1's collection was credited to the wrong command, and that window excerpts did not say when the capture had lost records. Section 7.3 lists the corrections. F1–F6 were probed again with revision 4: no measured value and no shown record changed.
 
+- **Cross-version provider observations (section 12).** Added by the provider-observation slices PO-1 ([#29](https://github.com/HCAToolkit/calculogic-medialab/issues/29)) and PO-2 ([#33](https://github.com/HCAToolkit/calculogic-medialab/issues/33)), not by S6. They record what changed in Media Lab's observations when only the FFprobe version changed.
+
 Sections 2–6 were measured on FFmpeg's own muxers. They describe FFmpeg 6.1.1 behavior on synthetic input, not OBS behavior. OBS evidence is in section 9 (R1), measured on the owner's computer with a different ffprobe version (9.1).
 
 ## 1. Method and environment
@@ -583,6 +585,106 @@ Recommendations are labeled as such. None is a decision, and every deferred deci
 - Native first-sample times in MP4 (F6): sample tables were not read.
 - Whether OBS's own remux (R3, optional) behaves like FFmpeg's `-c copy` remux (F6).
 - Python 3.10 and macOS: not tested. The probe was tested on Python 3.11, 3.12 and 3.13 on Linux, and revision 2 ran on Windows 11 with Python 3.13.13 through a simplified hash-pinned command (section 9.1). The section 8 block, including its automatic name check, has been tested only with PowerShell 7.4 on Linux.
+
+## 12. Cross-version provider observations (PO-1, PO-2)
+
+This section records Media Lab's own provider observations (`media.observe_stream_timing`) of the same fixtures under three FFprobe versions. It was added by PO-1 ([#29](https://github.com/HCAToolkit/calculogic-medialab/issues/29), merged in [#30](https://github.com/HCAToolkit/calculogic-medialab/pull/30)) and PO-2 ([#33](https://github.com/HCAToolkit/calculogic-medialab/issues/33)). Like the rest of this document it decides nothing.
+
+**Wording rule.** Each finding states what changed when only the FFprobe version changed and the fixture file stayed the same. It does not claim which demuxer, decoder or other internal change caused the difference.
+
+### 12.1 Provenance and method
+
+| Item | Value |
+|---|---|
+| FFprobe 6.1.1 | The Ubuntu distribution package (`6.1.1-3ubuntu5`) |
+| FFprobe 7.1.1 and 9.1 | conda-forge `ffmpeg` 7.1.1 and 9.1.0, installed with micromamba 2.0.5 into isolated temporary prefixes, each first on `PATH` for its runs; no system change |
+| Fixtures | Generated once with FFmpeg 6.1.1, by Appendix B plus O1 and S1 below, and probed unchanged by every version |
+| Platform | Linux 6.18 (x86-64) cloud container; Python 3.11, 3.12 and 3.13 |
+| Code | PO-1 results: the PO-1 implementation of #30. PO-2 results (section 12.4): the commit named there |
+
+The two fixtures beyond Appendix B, run in the same directory:
+
+```bash
+ffmpeg -v error -nostdin -n -f lavfi -i sine=frequency=440:duration=2:sample_rate=48000 -c:a libopus O1.ogg
+printf '1\n00:00:00,200 --> 00:00:00,800\nalpha\n\n2\n00:00:01,000 --> 00:00:01,500\nbeta\n' > s.srt
+ffmpeg -v error -nostdin -n -f lavfi -i testsrc2=size=160x90:rate=2:duration=2 -f lavfi -i sine=frequency=440:duration=2:sample_rate=48000 -i s.srt -map 0 -map 1 -map 2 -c:v libx264 -c:a aac -c:s srt S1.mkv
+```
+
+O1 is Ogg Opus (skip-samples side data). S1 has H.264 video at 2 fps, AAC and two SRT subtitle events, so FFprobe writes subtitle sections into the decoded output.
+
+Method:
+- **PO-1.** For each FFprobe version and each Python version, the report script in the #30 description observed every fixture and printed pass completion, coverage, metadata JSON types and selected values, then a SHA-256 over the content of all observations (operation identity excluded, through the test helper `observation_content`).
+- **PO-2.** The implementation's own observations, with each decoding mode, are recorded in section 12.4 together with the script that produced them.
+
+### 12.2 PO-1: packet and metadata observations
+
+Recorded in the #30 description and moved here. On all three versions, all seven fixtures (F1–F6, O1) completed both passes with no stop, no stderr, no malformed or unassigned records, and every record attributed. The metadata JSON types were identical on all three versions.
+
+| FFprobe | Content SHA-256 (identical on Python 3.11, 3.12 and 3.13) |
+|---|---|
+| 6.1.1 | `55cef381110cf498d5a7c068eedc29e54dde715624a9756d663fb7f89184aa20` |
+| 7.1.1 | `2e1a02566f448437b2e08266051c2d778bdc13ed10225554c31bad118d3530b0` |
+| 9.1 | `f24b0c227eb312ca2c49a6e6345501244dff5c3613ed7ef2d819eaada363f058` |
+
+What changed with the version, on the same files:
+- **6.1.1 to 7.1.1:** only the tool version.
+- **9.1, F1:** the first AAC packet carries `skip_samples=1024` side data, while its pts stays −21 (6.1.1 and 7.1.1 show no side data). The reported stream `start_pts` is 0 instead of −21.
+- **9.1, F3:** the same on both AAC streams: `skip_samples=1024`; reported `start_pts` 1500 instead of 1479; measured minimum pts 1479 on every version.
+- **9.1, F6 (MP4):** the video `max_observed_packet_end` is 32336 instead of 32341 at 1/16000, because the last packet's duration differs; each AAC stream's last packet carries `skip_samples=0` side data.
+
+On these files, then, at least the side-data exposure of the AAC codec delay and the reported start depend on the FFprobe version (open question in section 11).
+
+### 12.3 PO-2: drafting observations (preliminary, not acceptance evidence)
+
+Collected while the PO-2 specification was drafted, with plain `ffprobe -show_entries frame=...` calls rather than Media Lab's code. They showed that the specification fits real output. Section 12.4 supersedes them where the two differ.
+
+Decoded presentation per version:
+
+| Fixture, stream | 6.1.1 and 7.1.1 | 9.1 |
+|---|---|---|
+| F1 AAC (1/1000) | 95 frames, 97280 samples, first pts −21 | 94 frames, 96256 samples, first pts 0: the priming frame is not presented |
+| F3 AAC ×2 (1/1000) | 95 frames, first pts 1479 | 94 frames, first pts 1500 |
+| F6 AAC ×2 (1/48000) | 95 frames, 97280 samples, every `nb_samples` 1024, frame `duration` 1008–1024 | 95 frames, 97264 samples (one frame of 1008) |
+| F6 video (1/16000) | frame `duration` 533 on every frame | `duration` 528 or 544 |
+| F1–F5 video, F2 and F4 PCM, O1 Opus | identical across versions | identical |
+
+The packets are the same on all three versions; only the decoded presentation differs.
+
+Continuity under S6's definition (section 9.3, Appendix A):
+- No breaks in the Matroska fixtures on any version: the alternation stays under one tick at 1/1000.
+- F6 AAC has gaps of −8 ticks (1/6000 s) from frame 2, on every version. This fits millisecond timestamps carried into a sample-accurate time base, as S6 inferred (section 5.2).
+- O1 is exactly continuous (gap 0).
+- No frame lacked pts or `nb_samples`.
+
+Writer shape:
+- `pkt_duration` is present in 6.1.1 and absent from 7.1.1 and 9.1.
+- All three versions write an empty `[SIDE_DATA]` section in the H.264 frame that carries an SEI message, and no `-show_entries` selection removed it.
+- S1 under no stream selection: all three versions write two empty top-level `[SUBTITLE]` sections between frames, without `stream_index`. With `-select_streams a`, none.
+- `ffprobe -sections` declares the same frame children on all three versions: `side_data` (with `timecode`, and `component` with `piece`), and `subtitle` as a sibling of `frame` with no children.
+- Non-audio frames omit `nb_samples`. No version writes a frame-level sample rate.
+- `best_effort_timestamp` equals `pts` on every frame of every fixture.
+
+Pass cost on a 60-second 1080p60 H.264 file (libx264 ultrafast at 20 Mb/s, three AAC tracks, 154 MB), FFprobe 6.1.1, 4 cores, output discarded, each pass alone in its own measurement process:
+
+| Pass | Wall time | Child max RSS |
+|---|---|---|
+| packets | 0.11 s | 61 MiB |
+| decoded, audio only | 0.18 s | 61 MiB |
+| decoded, video only | 5.68 s | 60 MiB |
+| decoded, all | 5.93 s | 61 MiB |
+
+These are pass costs, not whole-operation costs, and ultrafast content is not representative of OBS encodes.
+
+### 12.4 PO-2: implementation results
+
+Added by the PO-2 implementation after its own run.
+
+### 12.5 Limits
+
+- Synthetic fixtures only, not OBS recordings.
+- One build per FFprobe version, on Linux.
+- R1 (section 9) was probed only with FFprobe 9.1, on the owner's computer, and is not part of these runs.
+- Observations, not decisions.
 
 ## Appendix A: the probe (`s6probe.py`)
 
