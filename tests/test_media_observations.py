@@ -1451,9 +1451,6 @@ class PresentationProjectionTests(unittest.TestCase):
             po2_content(o.stream(0).grid_tests)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 # --- PO-3 review corrections (PR #36: PO3-I1 to PO3-I3) ---------------------------------------------------------
 
@@ -1591,3 +1588,29 @@ class ReviewCadencePopulationTests(unittest.TestCase):
         self.assertEqual(s.get(Q.CADENCE_NON_INCREASING_STEPS).value, 0)
         with self.assertRaisesRegex(ObservationError, 'non-increasing steps'):
             dataclasses.replace(s, cadence=set_value(s.cadence, Q.CADENCE_NON_INCREASING_STEPS, 1))
+
+
+class ReviewDecodedShapeOrderTests(unittest.TestCase):
+    """PO3-I1 re-review: the early cadence shape check reads codec_type and the rates from the validated metadata
+    group only, so malformed decoded or continuity containers still reach their own fixed-text ObservationError."""
+
+    def test_malformed_decoded_containers_are_rejected_with_fixed_text(self):
+        video = cadence_observations().stream(0)
+        audio = decoded_observations().stream(1)
+        for target in (video, audio):
+            for name, changes in (('decoded list', dict(decoded=list(target.decoded))),
+                                  ('decoded element', dict(decoded=target.decoded[:-1] + (SECRET,))),
+                                  ('continuity examples list', dict(continuity_examples=[SECRET]))):
+                with self.subTest(name, stream=target.stream.index):
+                    with self.assertRaises(ObservationError) as caught:
+                        dataclasses.replace(target, **changes)
+                    error = caught.exception
+                    self.assertNotIn(SECRET, str(error))
+                    self.assertNotIn(SECRET, repr(error))
+                    self.assertEqual(len(error.args), 1)
+                    self.assertIsNone(error.__cause__)
+                    self.assertTrue(error.__suppress_context__ or error.__context__ is None)
+
+
+if __name__ == '__main__':
+    unittest.main()
