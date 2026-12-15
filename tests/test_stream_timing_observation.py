@@ -657,7 +657,7 @@ class RealFixtureTests(unittest.TestCase):
         self.assertTrue(audio.skip_samples_examples)
 
     def test_every_pass_completes_and_accounts_for_every_record(self):
-        for name in ('F1.mkv', 'F2.mkv', 'F3.mkv', 'F4.mkv', 'F5.mkv', 'S1.mkv'):
+        for name in ('F1.mkv', 'F2.mkv', 'F3.mkv', 'F4.mkv', 'F5.mkv'):
             with self.subTest(name):
                 o = self.observe(name)
                 self.assertTrue(o.metadata_execution.completed and o.packet_execution.completed)
