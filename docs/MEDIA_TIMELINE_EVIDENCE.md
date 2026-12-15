@@ -864,7 +864,7 @@ The difference is within the run-to-run variation. Measured alone over the same 
 These figures agree with the drafting estimate of 12.5. Video decoding remains the cost of `decode=all`.
 
 **Full matrix (criterion 14).**
-- The suite, 500 tests at `68b21a3` and 510 at the final commit, passed on Python 3.11, 3.12 and 3.13, with and without `-W error`. One test was skipped on each: one of the two version-conditional loop-diagnostic tests of `test_source_resolution.py`, as on main.
+- The suite, 500 tests at `68b21a3`, 510 after the review corrections and 511 at the final commit, passed on Python 3.11, 3.12 and 3.13, with and without `-W error`. One test was skipped on each: one of the two version-conditional loop-diagnostic tests of `test_source_resolution.py`, as on main.
 - The real-fixture tests passed on FFprobe 6.1.1, 7.1.1 and 9.1, with FFmpeg of the same version generating the fixtures; the 7.1.1 run skips one subtest, as above.
 - pyflakes reports only its two findings on main.
 
@@ -881,6 +881,8 @@ These figures agree with the drafting estimate of 12.5. Video decoding remains t
 - PO3-I4: `TickGrid.residual_of` requires an `int`, with fixed text.
 
 The regression tests were committed before the corrections. Against the reviewed code they give 10 failures and 12 errors, and with the corrections they pass. The producer did not change, and the PO-1 and PO-2 digests, the full-schema digests and every PO-3 value above are unchanged.
+
+The re-review found that the PO3-I1 shape check still read `codec_type` and the two rates through `StreamObservation.get`, which joins every value group, so a `decoded` list raised `TypeError` before the decoded shape check. The shape check now reads them from the metadata group, which construction validates first; `get` is unchanged. Its regression test, committed first, gives 2 errors against the reviewed code and passes with the correction. The digests are unchanged.
 
 ### 12.7 Limits
 
