@@ -1,8 +1,9 @@
 """Provider-neutral stream timing observation contracts; see docs/ARCHITECTURE.md (media_observations.py).
 
 Issue #29 (PO-1) and issue #33 (PO-2, decoded presentation). Pure values with no I/O. They record what a
-provider reported, measured or inferred about a media file, independently of how Media Lab interprets or uses it: no source origin (U2), duration fallback,
-stream identity (U4), stream role (U8), editing or renderer eligibility is decided here.
+provider reported, measured or inferred about a media file, independently of how Media Lab interprets or
+uses it: no source origin (U2), duration fallback, stream identity (U4), stream role (U8), editing or renderer
+eligibility is decided here.
 
 Construction validates every field, the kind rules, ownership (every embedded reference belongs to one
 operation) and the consistency relationships each container defines. Nothing here is serialized (U1).
@@ -177,7 +178,7 @@ class SkipReason(Enum):
     BOUNDARY_PREVIOUS_PTS_UNUSABLE = 'boundary_previous_pts_unusable'
     BOUNDARY_PREVIOUS_SAMPLES_UNUSABLE = 'boundary_previous_samples_unusable'
     BOUNDARY_AFTER_REJECTED_RECORD = 'boundary_after_rejected_record'        # attributable to the stream
-    BOUNDARY_INPUTS_UNAVAILABLE = 'boundary_inputs_unavailable'              # eligible; sample_rate or time_base unknown
+    BOUNDARY_INPUTS_UNAVAILABLE = 'boundary_inputs_unavailable'              # eligible; an input is unknown
 
 
 class InferenceMethod(Enum):
@@ -1319,6 +1320,8 @@ class StreamTimingObservations:
             _fail('Expected this operation\'s FramePassCoverage as decoded_coverage')
         if len(decoded_selections) != 1:
             _fail('Provenance lists the requested decoded selection once')
+        if decoded_selections[0].stream_specifier != ('a' if selection is DecodeSelection.AUDIO_ONLY else None):
+            _fail('The decoded selection\'s stream specifier contradicts the decode selection')
         attributed = 0
         for stream in self.streams:
             if stream.decoded_inclusion is DecodedInclusion.INCLUDED:
@@ -1334,16 +1337,17 @@ class StreamTimingObservations:
         if selection is DecodeSelection.AUDIO_ONLY and coverage.subtitle_sections:
             _fail('Audio-only decoding writes no subtitle sections')
         completed = execution.completed
+        if not completed:  # checked first: the rule of #31, stated before the reasons it implies
+            for stream in self.streams:
+                count = stream.get(Quantity.FRAME_COUNT) if stream.decoded else None
+                if isinstance(count, Measured) and count.value == 0:
+                    _fail(f'Stream {stream.stream.index}: a frame_count of 0 needs a completed decoded pass')
         excluded = UnknownReason.FAILED if completed else UnknownReason.INSUFFICIENT_RECORDS
         for stream in self.streams:
             for value in stream.decoded:
                 if isinstance(value, Unknown) and value.reason is excluded:
                     _fail(f'{value.quantity.label} is {excluded.value} although the decoded pass '
                           f'{"completed" if completed else "did not complete"}')
-            if not completed and stream.decoded:
-                count = stream.get(Quantity.FRAME_COUNT)
-                if isinstance(count, Measured) and count.value == 0:
-                    _fail(f'Stream {stream.stream.index}: a frame_count of 0 needs a completed decoded pass')
 
     def stream(self, index):
         for stream in self.streams:

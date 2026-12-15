@@ -1,19 +1,22 @@
 """Provider-neutral observation contracts (media_observations.py, issue #29 PO-1).
 
 Covers acceptance criteria 3 (variants, kinds, invalid constructions, consistency invariants), 4 (supported
-comparisons), 6 (result and local-context agreement) and the identity part of 7.
+comparisons), 6 (result and local-context agreement) and the identity part of 7; for the decoded pass (issue #33,
+PO-2), its criteria 3 (contracts), 4 (the inclusion table) and the content part of 7.
 """
 import dataclasses
 import unittest
 from fractions import Fraction
 from calculogic_medialab.identity import EvidenceOutcome, FileLocator, SizeMtimeEvidence, check_evidence
 from calculogic_medialab.media_observations import (
-    JSON_INTEGER, ContributingRecord, CoordinateRef, CoordinateSystem, InferenceMethod, Inferred,
+    JSON_INTEGER, ContinuityExample, ContributingAudioFrame, ContributingFrame, ContributingRecord, CoordinateRef,
+    CoordinateSystem, DecodedInclusion, DecodeSelection, InferenceMethod, Inferred,
     LocalObservationContext, Measured, ObservationError, ObservationOperation, ObservationResult,
-    PacketPassCoverage, PassExecution, PassKind, PassRef, ProviderText, Qualification, Quantity, QuantityKind,
-    Reported, SideDataExample, SkipReason, StopReason, StreamRef, Ticks, TimeBase, Unknown, UnknownReason,
-    compare_positions, position_difference, positions_equal)
-from observation_support import metadata_json, observe, observation_content, packet, packets, stream
+    PacketPassCoverage, PassExecution, PassKind, PassRef, ProviderText, Qualification, Quantity,
+    QuantityKind, RationalTicks, Reported, SideDataExample, SkipReason, StopReason, StreamRef, Ticks, TimeBase,
+    Unknown, UnknownReason, compare_positions, decoded_inclusion, position_difference, positions_equal)
+from observation_support import (
+    frame, metadata_json, observe, observe_decoded, observation_content, packet, packets, stream)
 
 
 def two_stream_observations(operation=None):
@@ -481,6 +484,486 @@ class ResultTests(unittest.TestCase):
             LocalObservationContext(op, self.locator, self.initial, None, check_evidence(self.initial, self.initial))
         with self.assertRaises(ObservationError):
             LocalObservationContext(op, '/fake/source.mkv', self.initial, None, check_evidence(self.initial, None))
+
+
+# --- Decoded pass contracts (issue #33, PO-2) --------------------------------------------------------------------
+
+Q = Quantity
+MS = TimeBase(Fraction(1, 1000))
+
+
+def decoded_observations(selection=DecodeSelection.ALL, audio_pts=(-21, 0, 21, 43, 64), audio_tb='1/1000',
+                         sample_rate='48000', extra_streams=(), **options):
+    metadata = metadata_json(stream(0), stream(1, 'audio', 'aac', time_base=audio_tb, sample_rate=sample_rate,
+                                               channels=2), *extra_streams)
+    lines = [line for pts in (0, 33, 67) for line in frame(0, pts, 33)]
+    lines += [line for pts in audio_pts for line in frame(1, pts, nb_samples=1024)]
+    packet_lines = packets(packet(0, 0, 0, 33), packet(1, -21, -21, 21))
+    return observe_decoded(metadata, lines, selection, packet_lines=packet_lines, **options)[0]
+
+
+def replace_values(observed, *values):
+    """The stream with the decoded values of the same quantities replaced."""
+    by_quantity = {value.quantity: value for value in values}
+    return tuple(by_quantity.get(v.quantity, v) for v in observed.decoded)
+
+
+def with_stream(o, index, **changes):
+    """Rebuild the set with one stream changed; stream construction errors surface here."""
+    streams = tuple(dataclasses.replace(s, **changes) if s.stream.index == index else s for s in o.streams)
+    return dataclasses.replace(o, streams=streams)
+
+
+class RationalTicksTests(unittest.TestCase):
+    """Criterion 3 (C1): RationalTicks holds an exact Fraction and appears only inside Inferred."""
+
+    def test_integral_and_non_integral_fractions_are_accepted(self):
+        self.assertEqual(RationalTicks(Fraction(2048), MS).seconds, Fraction(2048, 1000))
+        self.assertEqual(RationalTicks(Fraction(6016, 3), MS).value, Fraction(6016, 3))
+        unknown = RationalTicks(Fraction(1, 3), Unknown(Q.TIME_BASE, UnknownReason.MALFORMED))
+        self.assertFalse(unknown.usable)
+        with self.assertRaises(ObservationError):
+            unknown.seconds
+
+    def test_floats_ints_and_bools_are_rejected(self):
+        for bad in (2048, 1.5, True, '2048', None):
+            with self.assertRaises(ObservationError, msg=repr(bad)):
+                RationalTicks(bad, MS)
+
+    def test_rational_ticks_are_rejected_outside_inferred(self):
+        o = decoded_observations()
+        value = o.stream(1).get(Q.MAX_PRESENTED_PTS)
+        with self.assertRaises(ObservationError):
+            dataclasses.replace(value, value=RationalTicks(Fraction(64), MS))
+
+    def test_an_audio_end_given_as_ticks_is_rejected(self):
+        end = decoded_observations().stream(1).get(Q.MAX_PRESENTED_END)
+        self.assertEqual(end.value, RationalTicks(Fraction(256, 3), MS))
+        with self.assertRaises(ObservationError):
+            dataclasses.replace(end, value=Ticks(85, MS))
+
+
+class DecodedInferenceTableTests(unittest.TestCase):
+    """Criterion 3: the 3.4a table rejects every other combination, and wrong arithmetic for both methods."""
+
+    def setUp(self):
+        o = decoded_observations()
+        self.packet_end = o.stream(0).get(Q.MAX_OBSERVED_PACKET_END)
+        self.video_end = o.stream(0).get(Q.MAX_PRESENTED_END)
+        self.audio_end = o.stream(1).get(Q.MAX_PRESENTED_END)
+        self.frame, = self.video_end.inputs
+        self.audio_frame, self.sample_rate = self.audio_end.inputs
+
+    def rejects(self, target, **changes):
+        with self.assertRaises(ObservationError, msg=repr(changes)):
+            dataclasses.replace(target, **changes)
+
+    def test_the_rows_as_produced(self):
+        self.assertEqual((self.video_end.method, self.video_end.value), (InferenceMethod.MAX_PTS_PLUS_DURATION,
+                                                                          Ticks(100, MS)))
+        self.assertIsInstance(self.frame, ContributingFrame)
+        self.assertIsInstance(self.audio_frame, ContributingAudioFrame)
+        self.assertIsInstance(self.sample_rate, Reported)
+
+    def test_evidence_of_the_wrong_kind(self):
+        record, = self.packet_end.inputs
+        self.rejects(self.video_end, inputs=(record,))
+        self.rejects(self.packet_end, inputs=(self.frame,))
+        self.rejects(self.video_end, inputs=(self.audio_frame,))
+        self.rejects(self.audio_end, inputs=(self.frame, self.sample_rate))
+        self.rejects(self.audio_end, inputs=(self.audio_frame,))
+        self.rejects(self.audio_end, inputs=(self.sample_rate, self.audio_frame))
+
+    def test_methods_quantities_and_passes(self):
+        self.rejects(self.video_end, method=InferenceMethod.MAX_PTS_PLUS_SAMPLES)
+        self.rejects(self.audio_end, method=InferenceMethod.MAX_PTS_PLUS_DURATION)
+        self.rejects(self.packet_end, method=InferenceMethod.MAX_PTS_PLUS_SAMPLES)
+        self.rejects(self.video_end, quantity=Q.MAX_PRESENTED_PTS)
+        self.rejects(self.video_end, quantity=Q.MAX_OBSERVED_PACKET_END)
+        self.rejects(self.packet_end, quantity=Q.MAX_PRESENTED_END)
+        packets_pass = self.packet_end.qualification
+        self.rejects(self.video_end, qualification=dataclasses.replace(
+            self.video_end.qualification, pass_ref=packets_pass.pass_ref))
+
+    def test_wrong_arithmetic_for_both_methods(self):
+        self.rejects(self.video_end, value=Ticks(101, MS))
+        self.rejects(self.audio_end, value=RationalTicks(Fraction(256, 3) + 1, MS))
+        self.rejects(self.audio_end, inputs=(dataclasses.replace(self.audio_frame, nb_samples=1023),
+                                             self.sample_rate))
+
+    def test_audio_end_needs_a_usable_time_base(self):
+        unknown = Unknown(Q.TIME_BASE, UnknownReason.MALFORMED)
+        frame_ = dataclasses.replace(self.audio_frame, pts=Ticks(64, unknown))
+        self.rejects(self.audio_end, value=RationalTicks(Fraction(256, 3), unknown), inputs=(frame_, self.sample_rate))
+
+    def test_evidence_types_check_their_fields(self):
+        for changes in ({'ordinal': -1}, {'ordinal': True}, {'pts': 0}, {'duration': Ticks(-1, MS)}):
+            with self.assertRaises(ObservationError, msg=repr(changes)):
+                dataclasses.replace(self.frame, **changes)
+        for changes in ({'nb_samples': 0}, {'nb_samples': True}, {'pts': 64}):
+            with self.assertRaises(ObservationError, msg=repr(changes)):
+                dataclasses.replace(self.audio_frame, **changes)
+
+
+class DecodedInclusionTableTests(unittest.TestCase):
+    """Criterion 4 (contract part): every row of the 3.1 table, first matching row first."""
+
+    def test_every_row(self):
+        operation = ObservationOperation.new()
+        ref = PassRef(operation, PassKind.METADATA)
+
+        def codec(text):
+            return Reported(Q.CODEC_TYPE, text, ProviderText(text), 'codec_type', ref)
+        unknown = Unknown(Q.CODEC_TYPE, UnknownReason.NOT_REPORTED, pass_ref=ref)
+        rows = [
+            (DecodeSelection.OFF, unknown, DecodedInclusion.NOT_REQUESTED),
+            (DecodeSelection.OFF, codec('audio'), DecodedInclusion.NOT_REQUESTED),
+            (DecodeSelection.ALL, unknown, DecodedInclusion.UNDETERMINED),
+            (DecodeSelection.AUDIO_ONLY, unknown, DecodedInclusion.UNDETERMINED),
+            (DecodeSelection.AUDIO_ONLY, codec('video'), DecodedInclusion.EXCLUDED_BY_SELECTION),
+            (DecodeSelection.AUDIO_ONLY, codec('subtitle'), DecodedInclusion.EXCLUDED_BY_SELECTION),
+            (DecodeSelection.ALL, codec('subtitle'), DecodedInclusion.NOT_APPLICABLE),
+            (DecodeSelection.ALL, codec('data'), DecodedInclusion.NOT_APPLICABLE),
+            (DecodeSelection.ALL, codec('attachment'), DecodedInclusion.NOT_APPLICABLE),
+            (DecodeSelection.ALL, codec('video'), DecodedInclusion.INCLUDED),
+            (DecodeSelection.ALL, codec('audio'), DecodedInclusion.INCLUDED),
+            (DecodeSelection.AUDIO_ONLY, codec('audio'), DecodedInclusion.INCLUDED),
+        ]
+        for selection, codec_type, expected in rows:
+            self.assertIs(decoded_inclusion(selection, codec_type), expected, (selection, codec_type))
+        with self.assertRaises(ObservationError):
+            decoded_inclusion('all', codec('audio'))
+
+    def test_an_inclusion_contradicting_the_table_is_rejected(self):
+        o = decoded_observations(DecodeSelection.AUDIO_ONLY)
+        with self.assertRaisesRegex(ObservationError, 'inclusion contradicts'):
+            with_stream(o, 0, decoded_inclusion=DecodedInclusion.NOT_APPLICABLE)
+        with self.assertRaisesRegex(ObservationError, 'inclusion contradicts'):
+            dataclasses.replace(o, decode_selection=DecodeSelection.ALL)
+
+
+class DecodedStreamInvariantTests(unittest.TestCase):
+    """Criterion 3: each 3.9 stream invariant rejects its violation."""
+
+    def setUp(self):
+        self.o = decoded_observations()
+        self.video, self.audio = self.o.stream(0), self.o.stream(1)
+
+    def rejects(self, stream_, pattern=None, **changes):
+        with self.assertRaisesRegex(ObservationError, pattern or ''):
+            dataclasses.replace(stream_, **changes)
+
+    def test_values_of_a_stream_that_is_not_included(self):
+        self.rejects(self.audio, 'not included', decoded_inclusion=DecodedInclusion.EXCLUDED_BY_SELECTION)
+        with self.assertRaisesRegex(ObservationError, 'inclusion contradicts'):
+            with_stream(self.o, 1, decoded=(), continuity_examples=(), decoded_inclusion=DecodedInclusion.NOT_REQUESTED)
+
+    def test_exactly_the_quantities_of_the_codec_type(self):
+        self.rejects(self.audio, decoded=self.audio.decoded[:9], continuity_examples=())
+        self.rejects(self.video, decoded=self.video.decoded + self.audio.decoded[9:])
+        self.rejects(self.video, decoded=self.video.decoded[1:] + self.video.decoded[:1])
+
+    def test_variants_and_reasons(self):
+        count = self.audio.get(Q.FRAME_COUNT)
+        position = self.audio.get(Q.MIN_PRESENTED_PTS)
+        end = self.audio.get(Q.MAX_PRESENTED_END)
+        self.rejects(self.audio, 'inferred or unknown', decoded=replace_values(self.audio, Measured(
+            Q.MAX_PRESENTED_END, position.value, position.pass_ref, end.qualification, end.coordinate)))
+        with self.assertRaises(ObservationError):  # only max_presented_end has an inference row
+            Inferred(Q.MIN_PRESENTED_PTS, end.value, end.method, end.inputs, end.qualification, end.coordinate)
+        video_position = self.video.get(Q.MIN_PRESENTED_PTS)
+        self.rejects(self.video, 'cannot be unknown as not_reported', decoded=replace_values(
+            self.video, Unknown(Q.MIN_PRESENTED_PTS, UnknownReason.NOT_REPORTED, video_position.coordinate,
+                                video_position.pass_ref)))
+        self.rejects(self.video, 'no declared inputs', decoded=replace_values(self.video, Unknown(
+            Q.MAX_PRESENTED_END, UnknownReason.INPUT_UNAVAILABLE, self.video.get(Q.MAX_PRESENTED_END).coordinate,
+            count.pass_ref, ((self.video.stream, Q.SAMPLE_RATE),))))
+
+    def test_positions_are_on_the_streams_decoded_coordinate(self):
+        position = self.audio.get(Q.MIN_PRESENTED_PTS)
+        packet_coordinate = self.audio.get(Q.MIN_PTS).coordinate
+        self.rejects(self.audio, 'decoded presentation', decoded=replace_values(
+            self.audio, dataclasses.replace(position, coordinate=packet_coordinate)))
+        video_end = self.video.get(Q.MAX_PRESENTED_END)
+        self.rejects(self.video, 'decoded presentation', decoded=replace_values(self.video, dataclasses.replace(
+            video_end, coordinate=self.video.get(Q.MAX_OBSERVED_PACKET_END).coordinate)))
+        self.rejects(self.video, 'another stream', decoded=replace_values(
+            self.video, dataclasses.replace(self.video.get(Q.MIN_PRESENTED_PTS), coordinate=position.coordinate)))
+
+    def test_qualifications_consider_the_frame_count(self):
+        count = self.video.get(Q.TESTED_PRESENTED_PTS_PAIRS)
+        q = count.qualification
+        self.rejects(self.video, 'other than the frame count', decoded=replace_values(self.video, dataclasses.replace(
+            count, qualification=dataclasses.replace(q, records_considered=4, records_skipped=1,
+                                                     skip_reasons=((SkipReason.MISSING_PTS, 1),)))))
+
+    def test_direct_counts_are_unknown_only_together_as_failed(self):
+        count = self.video.get(Q.FRAME_COUNT)
+        failed = Unknown(Q.FRAME_COUNT, UnknownReason.FAILED, pass_ref=count.pass_ref)
+        self.rejects(self.video, 'only together', decoded=replace_values(self.video, failed))
+
+    def test_boundary_accounting(self):
+        untested = self.audio.get(Q.CONTINUITY_UNTESTED_BOUNDARIES)
+        self.rejects(self.audio, 'every boundary', decoded=replace_values(
+            self.audio, dataclasses.replace(untested, value=1)))
+        breaks = self.audio.get(Q.CONTINUITY_BREAKS)
+        q = breaks.qualification
+        self.rejects(self.audio, 'contributing frames', decoded=replace_values(self.audio, dataclasses.replace(
+            breaks, qualification=dataclasses.replace(q, records_contributing=3, records_skipped=2,
+                                                      skip_reasons=((SkipReason.FIRST_FRAME, 2),)))))
+        self.rejects(self.audio, 'exceeds', decoded=replace_values(self.audio, dataclasses.replace(breaks, value=5)))
+        self.rejects(self.audio, 'measured or input_unavailable', decoded=replace_values(self.audio, Unknown(
+            Q.CONTINUITY_BREAKS, UnknownReason.INSUFFICIENT_RECORDS, pass_ref=breaks.pass_ref)))
+
+    def test_the_audio_end_rests_on_the_streams_own_sample_rate(self):
+        end = self.audio.get(Q.MAX_PRESENTED_END)
+        frame_, rate = end.inputs
+        other = dataclasses.replace(rate, value=rate.value * 2)
+        value = RationalTicks(Fraction(64) + Fraction(1024 * 1000, 96000), MS)
+        self.rejects(self.audio, 'other than its stream', decoded=replace_values(
+            self.audio, dataclasses.replace(end, value=value, inputs=(frame_, other))))
+
+    def test_method_follows_the_codec_type(self):
+        video_end = self.video.get(Q.MAX_PRESENTED_END)
+        audio_end = self.audio.get(Q.MAX_PRESENTED_END)
+        audio_frame = audio_end.inputs[0]
+        frame_ = ContributingFrame(self.audio.stream, audio_frame.ordinal, audio_frame.pts, Ticks(21, MS))
+        self.rejects(self.audio, 'max_pts_plus_samples', decoded=replace_values(self.audio, dataclasses.replace(
+            video_end, value=Ticks(85, MS), inputs=(frame_,), coordinate=audio_end.coordinate,
+            qualification=audio_end.qualification)))
+
+
+class DecodedMissingInputTests(unittest.TestCase):
+    """Criterion 3: the 3.7 missing_inputs references."""
+
+    def setUp(self):
+        self.audio = decoded_observations(sample_rate=None).stream(1)
+        self.breaks = self.audio.get(Q.CONTINUITY_BREAKS)
+        self.ref = self.audio.stream
+
+    def test_as_produced(self):
+        self.assertEqual(self.breaks.missing_inputs, ((self.ref, Q.SAMPLE_RATE),))
+        self.assertEqual(self.audio.get(Q.CONTINUITY_TESTED_BOUNDARIES).value, 0)
+
+    def test_value_level_checks(self):
+        cases = [
+            dict(missing_inputs=()),
+            dict(missing_inputs=((self.ref, Q.SAMPLE_RATE), (self.ref, Q.SAMPLE_RATE))),
+            dict(missing_inputs=((self.ref, Q.TIME_BASE), (self.ref, Q.SAMPLE_RATE))),
+            dict(missing_inputs=((self.ref, Q.CODEC_TYPE),)),
+            dict(missing_inputs=[(self.ref, Q.SAMPLE_RATE)]),
+            dict(missing_inputs=((StreamRef(ObservationOperation.new(), 1), Q.SAMPLE_RATE),)),
+            dict(reason=UnknownReason.FAILED),
+            dict(quantity=Q.FRAME_COUNT),
+        ]
+        for changes in cases:
+            with self.assertRaises(ObservationError, msg=repr(changes)):
+                dataclasses.replace(self.breaks, **changes)
+        with self.assertRaises(ObservationError):
+            Unknown(Q.MIN_PRESENTED_PTS, UnknownReason.FAILED, missing_inputs=((self.ref, Q.SAMPLE_RATE),))
+
+    def test_exactly_the_unknown_inputs_of_the_stream(self):
+        both = dataclasses.replace(self.breaks, missing_inputs=((self.ref, Q.SAMPLE_RATE), (self.ref, Q.TIME_BASE)))
+        other = dataclasses.replace(self.breaks, missing_inputs=((StreamRef(self.ref.operation, 0), Q.SAMPLE_RATE),))
+        for value in (both, other):
+            with self.assertRaisesRegex(ObservationError, 'exactly the unknown declared inputs'):
+                dataclasses.replace(self.audio, decoded=replace_values(self.audio, value))
+
+    def test_no_tested_boundary_without_usable_inputs(self):
+        tested = self.audio.get(Q.CONTINUITY_TESTED_BOUNDARIES)
+        untested = self.audio.get(Q.CONTINUITY_UNTESTED_BOUNDARIES)
+        with self.assertRaises(ObservationError):
+            dataclasses.replace(self.audio, decoded=replace_values(
+                self.audio, dataclasses.replace(tested, value=1), dataclasses.replace(untested, value=3)))
+
+
+class EmptyStreamRowTests(unittest.TestCase):
+    """Criterion 3 (C5): the whole no-frame availability row holds for an empty included stream."""
+
+    def setUp(self):
+        self.audio = decoded_observations(audio_pts=()).stream(1)
+
+    def test_as_produced(self):
+        for value in self.audio.decoded:
+            if value.quantity.kind is QuantityKind.COUNT:
+                self.assertEqual((type(value), value.value), (Measured, 0))
+            else:
+                self.assertIs(value.reason, UnknownReason.INSUFFICIENT_RECORDS)
+
+    def test_every_no_frame_value_is_enforced(self):
+        for value in self.audio.decoded:
+            if value.quantity.kind is QuantityKind.COUNT:
+                if value.quantity is Q.FRAME_COUNT:
+                    continue
+                wrong = (Unknown(value.quantity, UnknownReason.INPUT_UNAVAILABLE, pass_ref=value.pass_ref,
+                                 missing_inputs=((self.audio.stream, Q.SAMPLE_RATE),))
+                         if value.quantity is Q.CONTINUITY_BREAKS else dataclasses.replace(value, value=1))
+            else:
+                wrong = dataclasses.replace(value, reason=UnknownReason.FAILED)
+            with self.assertRaises(ObservationError, msg=value.quantity.label):
+                dataclasses.replace(self.audio, decoded=replace_values(self.audio, wrong))
+
+    def test_input_unavailable_never_occurs_on_an_empty_stream(self):
+        audio = decoded_observations(audio_pts=(), sample_rate=None).stream(1)
+        self.assertEqual(audio.get(Q.CONTINUITY_BREAKS).value, 0)
+        self.assertIs(audio.get(Q.MAX_PRESENTED_END).reason, UnknownReason.INSUFFICIENT_RECORDS)
+
+
+class ContinuityExampleTests(unittest.TestCase):
+    """Criterion 3 (C2): each continuity_examples check rejects its violation."""
+
+    def setUp(self):
+        self.o = decoded_observations(audio_pts=(0, 1000, 2000, 3000, 4000, 5000), audio_tb='1/48000')
+        self.audio = self.o.stream(1)
+        self.examples = self.audio.continuity_examples
+
+    def test_as_produced(self):
+        self.assertEqual(self.audio.get(Q.CONTINUITY_BREAKS).value, 5)
+        # Ordinals count every frame of the pass: the three video frames come first.
+        self.assertEqual([(e.ordinal, e.gap) for e in self.examples], [(4, -24), (5, -24), (6, -24)])
+
+    def test_example_fields(self):
+        example = self.examples[0]
+        for changes in ({'ordinal': -1}, {'ordinal': True}, {'pts': 1000}, {'gap': -24.0}, {'gap': -24},
+                        {'gap': Fraction(1, 2)}, {'gap': Fraction(-99, 100)}):
+            with self.assertRaises(ObservationError, msg=repr(changes)):
+                dataclasses.replace(example, **changes)
+        self.assertEqual(dataclasses.replace(example, gap=Fraction(-1)).gap, -1)
+
+    def test_stream_level_checks(self):
+        first, second, third = self.examples
+        bad = [
+            (first, second),                               # fewer than min(3, breaks)
+            (first, second, third, third),                 # more than three
+            (second, first, third),                        # not in increasing frame order
+            (first, first, third),
+            (first, second, dataclasses.replace(third, pts=Ticks(3000, MS))),  # another time base
+        ]
+        for examples in bad:
+            with self.assertRaises(ObservationError, msg=repr(examples)):
+                dataclasses.replace(self.audio, continuity_examples=examples)
+        with self.assertRaises(ObservationError):
+            dataclasses.replace(self.o.stream(0), continuity_examples=(first,))
+        with self.assertRaises(ObservationError):
+            dataclasses.replace(self.audio, continuity_examples=[first, second, third])
+
+    def test_no_examples_when_breaks_are_unknown(self):
+        audio = decoded_observations(audio_pts=(0, 1000, 2000), audio_tb='1/48000', sample_rate=None).stream(1)
+        self.assertIsInstance(audio.get(Q.CONTINUITY_BREAKS), Unknown)
+        example = ContinuityExample(1, Ticks(1000, TimeBase(Fraction(1, 48000))), Fraction(-24))
+        with self.assertRaises(ObservationError):
+            dataclasses.replace(audio, continuity_examples=(example,))
+
+
+class DecodedSetInvariantTests(unittest.TestCase):
+    """Criterion 3: the 3.9 set invariants, coverage and selection."""
+
+    def setUp(self):
+        self.o = decoded_observations()
+
+    def rejects(self, pattern=None, observations=None, **changes):
+        with self.assertRaisesRegex(ObservationError, pattern or ''):
+            dataclasses.replace(observations or self.o, **changes)
+
+    def test_decoded_records_are_present_exactly_when_decoding(self):
+        off = two_stream_observations()
+        self.assertEqual((off.decode_selection, off.decoded_execution, off.decoded_coverage),
+                         (DecodeSelection.OFF, None, None))
+        self.rejects('Without decoding', observations=off, decoded_execution=self.o.decoded_execution)
+        self.rejects(None, decoded_execution=None)
+        self.rejects(None, decoded_coverage=None)
+        self.rejects(None, decoded_execution=self.o.packet_execution)
+
+    def test_provenance_lists_the_decoded_selection_with_its_specifier(self):
+        passes = self.o.provenance.passes
+        self.assertEqual([p.stream_specifier for p in passes], [None, None, None])
+        self.rejects('once', provenance=dataclasses.replace(self.o.provenance, passes=passes[:2]))
+        self.rejects('once', provenance=dataclasses.replace(self.o.provenance, passes=passes + passes[2:]))
+        self.rejects('stream specifier', provenance=dataclasses.replace(self.o.provenance, passes=passes[:2] + (
+            dataclasses.replace(passes[2], stream_specifier='a'),)))
+        audio_only = decoded_observations(DecodeSelection.AUDIO_ONLY)
+        self.assertEqual(audio_only.provenance.passes[2].stream_specifier, 'a')
+        for bad in (1, b'a', ''):
+            with self.assertRaises(ObservationError, msg=repr(bad)):
+                dataclasses.replace(passes[2], stream_specifier=bad)
+
+    def test_attributed_frames_equal_the_sum_of_frame_counts(self):
+        coverage = self.o.decoded_coverage
+        self.rejects('sum', decoded_coverage=dataclasses.replace(
+            coverage, records_attributed=coverage.records_attributed - 1,
+            records_unassigned=coverage.records_unassigned + 1))
+
+    def test_coverage_accounting_and_pass(self):
+        coverage = self.o.decoded_coverage
+        for changes in ({'records_attributed': 9}, {'subtitle_sections': -1}, {'ignored_lines': True},
+                        {'incomplete_record_discarded': 1},
+                        {'pass_ref': PassRef(self.o.operation, PassKind.PACKETS)}):
+            with self.assertRaises(ObservationError, msg=repr(changes)):
+                dataclasses.replace(coverage, **changes)
+
+    def test_a_pass_that_did_not_start_encountered_nothing(self):
+        not_started = decoded_observations(audio_pts=(), started=False)
+        self.assertFalse(not_started.decoded_execution.started)
+        self.rejects('did not start', observations=not_started, decoded_coverage=dataclasses.replace(
+            not_started.decoded_coverage, subtitle_sections=1))
+
+    def test_a_complete_end_discards_no_record(self):
+        self.rejects('incomplete record', decoded_coverage=dataclasses.replace(
+            self.o.decoded_coverage, incomplete_record_discarded=True))
+
+    def test_no_subtitle_sections_under_audio_only(self):
+        audio_only = decoded_observations(DecodeSelection.AUDIO_ONLY)
+        self.rejects('subtitle', observations=audio_only, decoded_coverage=dataclasses.replace(
+            audio_only.decoded_coverage, subtitle_sections=1))
+
+    def test_availability_reasons_match_the_decoded_pass(self):
+        o = decoded_observations(audio_pts=('N/A', 'N/A'))  # completed: audio positions insufficient_records
+        self.assertIs(o.stream(1).get(Q.MIN_PRESENTED_PTS).reason, UnknownReason.INSUFFICIENT_RECORDS)
+        self.rejects('although the decoded pass did not complete', observations=o,
+                     decoded_execution=dataclasses.replace(o.decoded_execution, exit_status=1))
+        failed = decoded_observations(audio_pts=('N/A', 'N/A'), exit_status=1)
+        self.rejects('although the decoded pass completed', observations=failed,
+                     decoded_execution=dataclasses.replace(failed.decoded_execution, exit_status=0))
+
+    def test_measured_zero_frame_count_needs_a_completed_pass(self):
+        o = decoded_observations(audio_pts=(), exit_status=1)  # the empty audio stream is failed throughout
+        self.assertTrue(all(v.reason is UnknownReason.FAILED for v in o.stream(1).decoded))
+        complete = decoded_observations(audio_pts=())  # the empty stream's no-frame row of a completed pass
+        with self.assertRaisesRegex(ObservationError, 'frame_count of 0 needs a completed decoded pass'):
+            dataclasses.replace(complete, decoded_execution=dataclasses.replace(
+                complete.decoded_execution, exit_status=1))
+
+
+class DecodedComparisonTests(unittest.TestCase):
+    """Criterion 3 (3.2): decoded positions compare within their system only."""
+
+    def test_decoded_positions_compare_across_streams(self):
+        o = decoded_observations()
+        video_min, audio_min = o.stream(0).get(Q.MIN_PRESENTED_PTS), o.stream(1).get(Q.MIN_PRESENTED_PTS)
+        self.assertEqual(position_difference(audio_min, video_min), Fraction(-21, 1000))
+
+    def test_ticks_and_rational_ticks_compare_within_one_system(self):
+        o = decoded_observations()
+        audio_end, video_end = o.stream(1).get(Q.MAX_PRESENTED_END), o.stream(0).get(Q.MAX_PRESENTED_END)
+        self.assertEqual(position_difference(audio_end, video_end), Fraction(256, 3000) - Fraction(1, 10))
+        self.assertEqual(compare_positions(audio_end, video_end), -1)
+
+    def test_a_decoded_position_never_compares_with_a_packet_position(self):
+        o = decoded_observations()
+        video = o.stream(0)
+        decoded_min, packet_min = video.get(Q.MIN_PRESENTED_PTS), video.get(Q.MIN_PTS)
+        self.assertEqual(decoded_min.value, packet_min.value)
+        with self.assertRaisesRegex(ObservationError, 'coordinate systems'):
+            positions_equal(decoded_min, packet_min)
+
+
+class DecodedContentTests(unittest.TestCase):
+    """Criterion 7 (content part): the content helper covers the new schema; identity stays per operation."""
+
+    def test_equal_content_but_unequal_identity(self):
+        first, second = decoded_observations(), decoded_observations()
+        self.assertNotEqual(first, second)
+        self.assertEqual(observation_content(first), observation_content(second))
 
 
 if __name__ == '__main__':

@@ -111,3 +111,94 @@ def all_text(value):
             parts.append(item)
     walk(value)
     return '\n'.join(parts)
+
+
+def frame(stream_index, pts='N/A', duration='N/A', nb_samples=None, best_effort=None, sections=(), extra=()):
+    """Default-writer lines of one decoded frame record (issue #33, PO-2). `best_effort` defaults to pts;
+    `nb_samples=None` omits the key. `sections` adds nested lines (raw, already bracketed) before the end;
+    `extra` adds raw lines directly inside the frame."""
+    lines = [b'[FRAME]']
+    if stream_index is not None:
+        lines.append(b'stream_index=' + str(stream_index).encode())
+    lines.append(b'pts=' + str(pts).encode())
+    lines.append(b'best_effort_timestamp=' + str(pts if best_effort is None else best_effort).encode())
+    lines.append(b'duration=' + str(duration).encode())
+    if nb_samples is not None:
+        lines.append(b'nb_samples=' + str(nb_samples).encode())
+    lines += [line if isinstance(line, bytes) else line.encode() for line in extra]
+    lines += [line if isinstance(line, bytes) else line.encode() for line in sections]
+    lines.append(b'[/FRAME]')
+    return lines
+
+
+def subtitle(*inner):
+    return [b'[SUBTITLE]'] + [line if isinstance(line, bytes) else line.encode() for line in inner] + [b'[/SUBTITLE]']
+
+
+def observe_decoded(metadata, frame_lines, selection, *, packet_lines=(), exit_status=0, end=True, started=True,
+                    outcome=EvidenceOutcome.MATCH, operation=None):
+    """`observe` plus a decoded pass over synthetic frame lines, as media.py would run it. Returns the observation
+    set and the DecodedPass (for its reader and aggregator)."""
+    operation = operation or ObservationOperation.new()
+    interpreted = ffprobe_timing.interpret_metadata(metadata, operation)
+    aggregator = ffprobe_timing.PacketAggregator(interpreted.indexes)
+    for line in packet_lines:
+        aggregator.feed(line)
+    aggregator.end_of_output()
+    packet_execution = execution(operation, PassKind.PACKETS, complete=aggregator.structurally_complete_end)
+    decoded = ffprobe_timing.DecodedPass(interpreted, selection)
+    if started:
+        reader = decoded.reader
+        for line in frame_lines:
+            if not reader.feed(line):
+                break
+        else:
+            if end:
+                reader.end_of_output()
+        decoded_execution = execution(operation, PassKind.DECODED, exit_status=exit_status, stopped=reader.stopped,
+                                      complete=reader.structurally_complete_end)
+    else:
+        decoded_execution = execution(operation, PassKind.DECODED, started=False)
+    observations = ffprobe_timing.assemble_observations(
+        interpreted, aggregator, execution(operation, PassKind.METADATA), packet_execution, outcome, decoded,
+        decoded_execution)
+    return observations, decoded
+
+
+# The PO-2 fields `po1_content` drops, by owning class and field name (criterion 12). Any other field it does not
+# know fails, so a new field cannot slip into or out of the PO-1 projection silently.
+PO2_FIELDS = {
+    'StreamObservation': frozenset(('decoded_inclusion', 'decoded', 'continuity_examples')),
+    'StreamTimingObservations': frozenset(('decode_selection', 'decoded_execution', 'decoded_coverage')),
+    'Unknown': frozenset(('missing_inputs',)),
+    'PassSelection': frozenset(('stream_specifier',)),
+}
+PO1_FIELDS = {
+    'StreamTimingObservations': ('operation', 'streams', 'format', 'metadata_execution', 'packet_execution',
+                                 'packet_coverage', 'evidence_outcome', 'provenance'),
+    'StreamObservation': ('stream', 'metadata', 'packets', 'skip_samples_examples', 'discard_padding_examples'),
+    'Unknown': ('quantity', 'reason', 'coordinate', 'pass_ref'),
+    'PassSelection': ('kind', 'writer', 'entries'),
+}
+
+
+def po1_content(value):
+    """`observation_content` projected onto PO-1's fields: the PO-2 fields above are dropped by name, at any depth;
+    a class listed in PO1_FIELDS must have exactly its PO-1 fields plus its named PO-2 fields. Test helper only."""
+    if isinstance(value, ObservationOperation):
+        return _OPERATION
+    if dataclasses.is_dataclass(value):
+        name = type(value).__name__
+        names = tuple(field.name for field in dataclasses.fields(value))
+        dropped = PO2_FIELDS.get(name, frozenset())
+        kept = tuple(field for field in names if field not in dropped)
+        if name in PO1_FIELDS and (kept != PO1_FIELDS[name] or set(names) - set(kept) != dropped):
+            raise TypeError(f'Unexpected fields on {name}: {names}')
+        if name not in PO1_FIELDS and dropped:
+            raise TypeError(f'Unexpected PO-2 class {name}')
+        return (name,) + tuple((field, po1_content(getattr(value, field))) for field in kept)
+    if isinstance(value, tuple):
+        return tuple(po1_content(item) for item in value)
+    if isinstance(value, (enum.Enum, int, str, Fraction, type(None))):
+        return value
+    raise TypeError(f'Unexpected content type {type(value).__name__}')

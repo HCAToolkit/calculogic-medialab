@@ -1,7 +1,8 @@
 """FFprobe interpretation (ffprobe_timing.py, issue #29 PO-1) from synthetic output only: no media, no paths.
 
 Covers acceptance criteria 1 (exact values, availability, accounting, grammar, constraints), 3 (metadata
-field contracts), 5 (metadata defects), 9 (value-level privacy) and 10a (bounded aggregator state).
+field contracts), 5 (metadata defects), 9 (value-level privacy) and 10a (bounded aggregator state); for the
+decoded pass (issue #33, PO-2), its criteria 1 (exact values, adjacency, availability, inputs, grammar), 9 and 10a.
 """
 import gc
 import json
@@ -10,11 +11,14 @@ import types
 import unittest
 from fractions import Fraction
 from calculogic_medialab import ffprobe_timing, media
-from calculogic_medialab.ffprobe_timing import PacketAggregator, interpret_metadata, probe_value
+from calculogic_medialab.ffprobe_timing import (
+    DecodedPass, FieldDefect, FrameReader, FrameRecord, PacketAggregator, interpret_metadata, probe_value)
 from calculogic_medialab.media_observations import (
-    JSON_INTEGER, Inferred, Measured, ObservationError, ObservationOperation, ProviderText, Quantity, Reported,
+    JSON_INTEGER, ContributingAudioFrame, ContributingFrame, DecodedInclusion, DecodeSelection, InferenceMethod,
+    Inferred, Measured, ObservationError, ObservationOperation, ProviderText, Quantity, RationalTicks, Reported,
     SkipReason, StopReason, StreamRef, Ticks, TimeBase, Unknown, UnknownReason)
-from observation_support import all_text, metadata_json, observe, packet, packets, stream
+from observation_support import (
+    all_text, frame, metadata_json, observe, observe_decoded, packet, packets, stream, subtitle)
 
 MS = TimeBase(Fraction(1, 1000))
 Q = Quantity
@@ -548,6 +552,449 @@ class BoundedStateTests(unittest.TestCase):
         self.assertLessEqual(self.retained_size(aggregator), baseline + 256)  # int widths may differ slightly
         stream_values = aggregator.stream_packets(StreamRef(ObservationOperation.new(), 0), MS, True)[0]
         self.assertEqual((stream_values[0].value, stream_values[7].value), (ticks(0), 500_000))
+
+
+# --- Decoded pass (issue #33, PO-2) ------------------------------------------------------------------------------
+
+AUDIO, ALL = DecodeSelection.AUDIO_ONLY, DecodeSelection.ALL
+S48K = TimeBase(Fraction(1, 48000))
+
+
+def aac(time_base='1/1000', sample_rate='48000', index=0):
+    return stream(index, 'audio', 'aac', time_base=time_base, sample_rate=sample_rate, channels=2)
+
+
+def frames(*records):
+    return [line for record in records for line in record]
+
+
+def audio_frames(pts_values, samples=1024, index=0):
+    return frames(*(frame(index, pts, nb_samples=samples) for pts in pts_values))
+
+
+def decoded(metadata, lines, selection=AUDIO, **options):
+    return observe_decoded(metadata_json(*metadata), lines, selection, **options)[0]
+
+
+def counts(observed, *quantities):
+    return tuple(observed.get(q).value for q in quantities)
+
+
+def skips(value):
+    return dict(value.qualification.skip_reasons)
+
+
+def read_records(lines):
+    records = []
+    reader = FrameReader(records.append)
+    for line in lines:
+        if not reader.feed(line):
+            break
+    else:
+        reader.end_of_output()
+    return reader, records
+
+
+class DecodedValueTests(unittest.TestCase):
+    """Criterion 1: exact values from synthetic frame records."""
+
+    def test_f1_like_aac_with_the_priming_frame(self):
+        pts = [round(k * 1024 / 48) - 21 for k in range(95)]
+        s = decoded([aac()], audio_frames(pts)).stream(0)
+        self.assertIs(s.decoded_inclusion, DecodedInclusion.INCLUDED)
+        self.assertEqual(counts(s, Q.FIRST_PRESENTED_PTS, Q.FRAME_COUNT, Q.DECODED_SAMPLE_COUNT),
+                         (ticks(-21), 95, 97280))
+        end = s.get(Q.MAX_PRESENTED_END)
+        self.assertIsInstance(end, Inferred)
+        self.assertIs(end.method, InferenceMethod.MAX_PTS_PLUS_SAMPLES)
+        self.assertEqual(end.value, RationalTicks(Fraction(6016, 3), MS))
+        self.assertEqual(end.value.seconds, Fraction(6016, 3000))
+        evidence, sample_rate = end.inputs
+        self.assertEqual((type(evidence), evidence.ordinal, evidence.pts, evidence.nb_samples),
+                         (ContributingAudioFrame, 94, ticks(1984), 1024))
+        self.assertIs(sample_rate, s.get(Q.SAMPLE_RATE))
+        self.assertEqual(counts(s, Q.CONTINUITY_TESTED_BOUNDARIES, Q.CONTINUITY_BREAKS), (94, 0))
+
+    def test_f1_like_aac_without_the_priming_frame(self):
+        s = decoded([aac()], audio_frames([round(k * 1024 / 48) for k in range(94)])).stream(0)
+        self.assertEqual(counts(s, Q.FIRST_PRESENTED_PTS, Q.FRAME_COUNT, Q.DECODED_SAMPLE_COUNT),
+                         (ticks(0), 94, 96256))
+
+    def test_an_end_on_the_tick_lattice_is_still_rational_ticks(self):
+        end = decoded([aac('1/48000')], audio_frames([0, 1024])).stream(0).get(Q.MAX_PRESENTED_END)
+        self.assertIsInstance(end.value, RationalTicks)
+        self.assertIs(type(end.value.value), Fraction)
+        self.assertEqual(end.value.value, 2048)
+
+    def test_f6_like_negative_gap_is_a_break_with_its_example(self):
+        s = decoded([aac('1/48000')], audio_frames([0, 1024, 2048, 3064, 4088])).stream(0)
+        self.assertEqual(counts(s, Q.CONTINUITY_TESTED_BOUNDARIES, Q.CONTINUITY_BREAKS), (4, 1))
+        (example,) = s.continuity_examples
+        self.assertEqual((example.ordinal, example.pts, example.gap), (3, Ticks(3064, S48K), Fraction(-8)))
+
+    def test_more_than_three_breaks_keep_the_first_three(self):
+        pts = [0, 1000, 2000, 3000, 4000, 5000]  # every boundary is 24 ticks short
+        s = decoded([aac('1/48000')], audio_frames(pts)).stream(0)
+        self.assertEqual(s.get(Q.CONTINUITY_BREAKS).value, 5)
+        self.assertEqual([e.ordinal for e in s.continuity_examples], [1, 2, 3])
+        self.assertTrue(all(e.gap == -24 for e in s.continuity_examples))
+
+    def test_alternation_within_one_tick_is_not_a_break(self):
+        s = decoded([aac()], audio_frames([round(k * 1024 / 48) for k in range(20)])).stream(0)
+        self.assertEqual(counts(s, Q.CONTINUITY_TESTED_BOUNDARIES, Q.CONTINUITY_BREAKS), (19, 0))
+        self.assertEqual(s.continuity_examples, ())
+
+    def test_video_end_by_duration_comes_from_the_frame_that_ends_last(self):
+        lines = frames(frame(0, 0, 100), frame(0, 50, 10))
+        end = decoded([stream(0)], lines, ALL).stream(0).get(Q.MAX_PRESENTED_END)
+        self.assertIs(end.method, InferenceMethod.MAX_PTS_PLUS_DURATION)
+        self.assertEqual(end.value, ticks(100))
+        self.assertEqual(end.inputs, (ContributingFrame(end.inputs[0].stream, 0, ticks(0), ticks(100)),))
+
+    def test_video_end_with_an_unknown_time_base_has_no_seconds(self):
+        s = decoded([stream(0, time_base=None)], frames(frame(0, 0, 10)), ALL).stream(0)
+        end = s.get(Q.MAX_PRESENTED_END)
+        self.assertIsInstance(end, Inferred)
+        self.assertEqual(end.value.value, 10)
+        with self.assertRaises(ObservationError):
+            end.value.seconds
+
+    def test_best_effort_differences_and_skips(self):
+        lines = frames(frame(0, 0, 1), frame(0, 10, 1, best_effort=12), frame(0, 'N/A', 1, best_effort=20),
+                       frame(0, 'N/A', 1), frame(0, 30, 1, best_effort='N/A'))
+        value = decoded([stream(0)], lines, ALL).stream(0).get(Q.BEST_EFFORT_DIFFERS_COUNT)
+        self.assertEqual(value.value, 3)
+        q = value.qualification
+        self.assertEqual((q.records_considered, q.records_contributing, q.records_skipped), (5, 4, 1))
+        self.assertEqual(skips(value), {SkipReason.MISSING_PTS: 1, SkipReason.MISSING_BEST_EFFORT: 1})
+
+    def test_no_usable_sample_count_is_a_measured_zero_with_no_contributing_frame(self):
+        lines = frames(frame(0, 0), frame(0, 21, nb_samples=0))
+        value = decoded([aac()], lines).stream(0).get(Q.DECODED_SAMPLE_COUNT)
+        self.assertEqual((value.value, value.qualification.records_contributing), (0, 0))
+        self.assertEqual(skips(value), {SkipReason.MISSING_SAMPLES: 1, SkipReason.MALFORMED_SAMPLES: 1})
+
+
+class ContinuityAdjacencyTests(unittest.TestCase):
+    """Criterion 1: the boundary rule, with exact tested and untested counts."""
+
+    def boundaries(self, lines, metadata=None):
+        s = decoded(metadata or [aac('1/48000')], lines).stream(0)
+        tested, untested = counts(s, Q.CONTINUITY_TESTED_BOUNDARIES, Q.CONTINUITY_UNTESTED_BOUNDARIES)
+        frame_count = s.get(Q.FRAME_COUNT).value
+        self.assertEqual(tested + untested, max(frame_count - 1, 0))
+        breaks = s.get(Q.CONTINUITY_BREAKS)
+        if isinstance(breaks, Measured):
+            self.assertEqual(breaks.qualification.records_contributing, tested)
+        return s, tested, untested, skips(s.get(Q.CONTINUITY_TESTED_BOUNDARIES))
+
+    def test_a_b_c_with_b_lacking_samples(self):
+        lines = frames(frame(0, 0, nb_samples=1024), frame(0, 1024), frame(0, 2048, nb_samples=1024))
+        _, tested, untested, reasons = self.boundaries(lines)
+        self.assertEqual((tested, untested), (1, 1))
+        self.assertEqual(reasons, {SkipReason.FIRST_FRAME: 1, SkipReason.BOUNDARY_PREVIOUS_SAMPLES_UNUSABLE: 1})
+
+    def test_a_frame_without_pts_leaves_both_its_boundaries_untested(self):
+        _, tested, untested, reasons = self.boundaries(audio_frames([0, 'N/A', 2048]))
+        self.assertEqual((tested, untested), (0, 2))
+        self.assertEqual(reasons, {SkipReason.FIRST_FRAME: 1, SkipReason.MISSING_PTS: 1,
+                                   SkipReason.BOUNDARY_PREVIOUS_PTS_UNUSABLE: 1})
+
+    def test_an_attributable_rejected_record_breaks_adjacency(self):
+        rejected = frame(0, 1024, nb_samples=1024, extra=['pts=1024'])
+        lines = frames(frame(0, 0, nb_samples=1024), rejected, frame(0, 2048, nb_samples=1024))
+        s, tested, untested, reasons = self.boundaries(lines)
+        self.assertEqual((tested, untested, s.get(Q.FRAME_COUNT).value), (0, 1, 2))
+        self.assertEqual(reasons, {SkipReason.FIRST_FRAME: 1, SkipReason.BOUNDARY_AFTER_REJECTED_RECORD: 1})
+
+    def test_an_unattributable_rejected_record_is_only_a_coverage_count(self):
+        rejected = frame(0, 1024, nb_samples=1024, extra=['stream_index=0'])
+        lines = frames(frame(0, 0, nb_samples=1024), rejected, frame(0, 1024, nb_samples=1024))
+        o = decoded([aac('1/48000')], lines)
+        _, tested, untested, _ = self.boundaries(lines)
+        self.assertEqual((tested, untested), (1, 0))
+        self.assertEqual((o.decoded_coverage.records_malformed, o.decoded_coverage.records_attributed), (1, 2))
+
+    def test_an_eligible_boundary_with_an_unknown_input_is_input_unavailable(self):
+        s, tested, untested, reasons = self.boundaries(audio_frames([0, 1024]), [aac('1/48000', None)])
+        self.assertEqual((tested, untested), (0, 1))
+        self.assertEqual(reasons[SkipReason.BOUNDARY_INPUTS_UNAVAILABLE], 1)
+        breaks = s.get(Q.CONTINUITY_BREAKS)
+        self.assertIs(breaks.reason, UnknownReason.INPUT_UNAVAILABLE)
+        self.assertEqual(breaks.missing_inputs, ((s.stream, Q.SAMPLE_RATE),))
+        self.assertIs(s.get(Q.MAX_PRESENTED_END).reason, UnknownReason.INPUT_UNAVAILABLE)
+
+    def test_no_eligible_boundary_with_an_unknown_input_is_a_measured_zero(self):
+        s, tested, untested, _ = self.boundaries(frames(frame(0, 0), frame(0, 1024)), [aac('1/48000', None)])
+        self.assertEqual((tested, untested), (0, 1))
+        self.assertEqual(s.get(Q.CONTINUITY_BREAKS), Measured(
+            Q.CONTINUITY_BREAKS, 0, s.get(Q.CONTINUITY_BREAKS).pass_ref, s.get(Q.CONTINUITY_BREAKS).qualification))
+        self.assertIs(s.get(Q.MAX_PRESENTED_END).reason, UnknownReason.INSUFFICIENT_RECORDS)
+
+    def test_pts_and_samples_from_different_frames_supply_no_end(self):
+        lines = frames(frame(0, 'N/A', nb_samples=1024), frame(0, 1024))
+        s = decoded([aac('1/48000', None)], lines).stream(0)
+        self.assertIs(s.get(Q.MAX_PRESENTED_END).reason, UnknownReason.INSUFFICIENT_RECORDS)
+        self.assertIsInstance(s.get(Q.CONTINUITY_BREAKS), Measured)
+
+
+class DecodedAvailabilityTests(unittest.TestCase):
+    """Criterion 1: every row of the 3.7 availability table, and the input_unavailable references."""
+    DIRECT = (Q.FRAME_COUNT, Q.DECODED_SAMPLE_COUNT, Q.NON_INCREASING_PRESENTED_PTS_COUNT,
+              Q.TESTED_PRESENTED_PTS_PAIRS, Q.BEST_EFFORT_DIFFERS_COUNT, Q.CONTINUITY_TESTED_BOUNDARIES,
+              Q.CONTINUITY_UNTESTED_BOUNDARIES)
+    POSITIONS = (Q.FIRST_PRESENTED_PTS, Q.LAST_PRESENTED_PTS, Q.MIN_PRESENTED_PTS, Q.MAX_PRESENTED_PTS)
+
+    def test_no_frames_completed(self):
+        s = decoded([aac()], []).stream(0)
+        for quantity in self.DIRECT + (Q.CONTINUITY_BREAKS,):
+            self.assertEqual(s.get(quantity).value, 0, quantity)
+        for quantity in self.POSITIONS + (Q.MAX_PRESENTED_END,):
+            self.assertIs(s.get(quantity).reason, UnknownReason.INSUFFICIENT_RECORDS, quantity)
+
+    def test_no_frames_not_completed(self):
+        o = decoded([aac()], [], exit_status=1)
+        self.assertFalse(o.decoded_execution.completed)
+        for value in o.stream(0).decoded:
+            self.assertIs(value.reason, UnknownReason.FAILED, value.quantity)
+
+    def test_no_frames_pass_not_started(self):
+        o = decoded([aac()], [], started=False)
+        self.assertFalse(o.decoded_execution.started)
+        self.assertTrue(all(v.reason is UnknownReason.FAILED for v in o.stream(0).decoded))
+
+    def test_frames_in_an_incomplete_pass_are_qualified_observations(self):
+        o = decoded([aac()], audio_frames([0, 21]) + [b'[FRAME]', b'pts=43'], end=True, exit_status=1)
+        self.assertTrue(o.decoded_coverage.incomplete_record_discarded)
+        s = o.stream(0)
+        self.assertEqual(counts(s, Q.FRAME_COUNT, Q.LAST_PRESENTED_PTS), (2, ticks(21)))
+        self.assertIsInstance(s.get(Q.MAX_PRESENTED_END), Inferred)
+
+    def test_frames_without_usable_pts(self):
+        for exit_status, reason in ((0, UnknownReason.INSUFFICIENT_RECORDS), (1, UnknownReason.FAILED)):
+            s = decoded([aac()], audio_frames(['N/A', 'x']), exit_status=exit_status).stream(0)
+            self.assertEqual(s.get(Q.FRAME_COUNT).value, 2)
+            for quantity in self.POSITIONS + (Q.MAX_PRESENTED_END,):
+                self.assertIs(s.get(quantity).reason, reason, quantity)
+            self.assertEqual(skips(s.get(Q.TESTED_PRESENTED_PTS_PAIRS)),
+                             {SkipReason.MISSING_PTS: 1, SkipReason.MALFORMED_PTS: 1})
+
+    def assert_input_unavailable(self, time_base, sample_rate, expected):
+        s = decoded([aac(time_base, sample_rate)], audio_frames([0, 21])).stream(0)
+        for quantity in (Q.CONTINUITY_BREAKS, Q.MAX_PRESENTED_END):
+            value = s.get(quantity)
+            self.assertIs(value.reason, UnknownReason.INPUT_UNAVAILABLE)
+            self.assertEqual(value.missing_inputs, tuple((s.stream, q) for q, _ in expected))
+        for quantity, reason in expected:
+            self.assertIs(s.get(quantity).reason, reason)  # resolved, never copied
+        for quantity in self.DIRECT:
+            self.assertIsInstance(s.get(quantity), Measured)
+        self.assertEqual(s.continuity_examples, ())
+
+    def test_sample_rate_not_reported(self):
+        self.assert_input_unavailable('1/1000', None, [(Q.SAMPLE_RATE, UnknownReason.NOT_REPORTED)])
+
+    def test_time_base_malformed(self):
+        self.assert_input_unavailable('1/0', '48000', [(Q.TIME_BASE, UnknownReason.MALFORMED)])
+
+    def test_both_inputs_unknown_in_declared_order(self):
+        self.assert_input_unavailable('1/0', None, [(Q.SAMPLE_RATE, UnknownReason.NOT_REPORTED),
+                                                    (Q.TIME_BASE, UnknownReason.MALFORMED)])
+
+
+class DecodedInclusionCoverageTests(unittest.TestCase):
+    """Criterion 4 (provider part): inclusion per stream, unassigned and not-included frames."""
+
+    def test_inclusion_and_frame_accounting(self):
+        metadata = [stream(0), aac(index=1), stream(2, 'subtitle', 'subrip'), stream(3, codec_type=None)]
+        lines = frames(frame(0, 0, 33), frame(1, 0, nb_samples=1024), frame(3, 0), frame(7, 0), frame(None, 0),
+                       frame('x', 0))
+        o = decoded(metadata, lines, ALL)
+        self.assertEqual([s.decoded_inclusion for s in o.streams], [
+            DecodedInclusion.INCLUDED, DecodedInclusion.INCLUDED, DecodedInclusion.NOT_APPLICABLE,
+            DecodedInclusion.UNDETERMINED])
+        c = o.decoded_coverage
+        self.assertEqual((c.records_encountered, c.records_attributed, c.records_not_included, c.records_unassigned,
+                          c.records_without_stream_index, c.records_malformed_stream_index), (6, 2, 1, 1, 1, 1))
+        o = decoded(metadata, lines, AUDIO)
+        self.assertEqual([s.decoded_inclusion for s in o.streams][:3], [
+            DecodedInclusion.EXCLUDED_BY_SELECTION, DecodedInclusion.INCLUDED,
+            DecodedInclusion.EXCLUDED_BY_SELECTION])
+        self.assertEqual(o.stream(0).decoded, ())
+        self.assertEqual(o.decoded_coverage.records_not_included, 2)
+
+    def test_an_included_stream_without_frames_stays_included(self):
+        o = decoded([stream(0), aac(index=1)], audio_frames([0], index=1), ALL)
+        self.assertIs(o.stream(0).decoded_inclusion, DecodedInclusion.INCLUDED)
+        self.assertEqual(o.stream(0).get(Q.FRAME_COUNT).value, 0)
+
+    def test_audio_quantities_exist_only_on_audio_streams(self):
+        o = decoded([stream(0), aac(index=1)], [], ALL)
+        self.assertEqual(len(o.stream(0).decoded), 9)
+        self.assertEqual(len(o.stream(1).decoded), 13)
+
+    def test_a_decoded_pass_needs_a_decoding_selection(self):
+        interpreted = interpret_metadata(metadata_json(aac()), ObservationOperation.new())
+        with self.assertRaises(ObservationError):
+            DecodedPass(interpreted, DecodeSelection.OFF)
+
+
+class FrameGrammarTests(unittest.TestCase):
+    """Criterion 1: the 3.6 frame grammar through FrameReader and FrameRecord."""
+
+    def test_every_allowed_section_in_its_allowed_parent(self):
+        nested = ['[SIDE_DATA]', 'side_data_type=x', '[TIMECODE]', 'value=1', '[/TIMECODE]', '[COMPONENT]',
+                  '[PIECE]', 'a=1', '[/PIECE]', '[/COMPONENT]', '[/SIDE_DATA]']
+        reader, records = read_records(frame(0, 5, 1, sections=nested) + subtitle('x=1'))
+        self.assertTrue(reader.structurally_complete_end)
+        self.assertEqual((reader.ignored_lines, reader.subtitle_sections), (4, 1))
+        self.assertEqual(records, [FrameRecord(0, 0, False, 5, 5, 1, FieldDefect.MISSING)])
+
+    def test_subtitle_sections_get_no_ordinal_and_later_frames_are_observed(self):
+        lines = frame(0, 0, 1) + subtitle() + subtitle() + frame(0, 1, 1)
+        reader, records = read_records(lines)
+        self.assertEqual([r.ordinal for r in records], [0, 1])
+        o = decoded([stream(0)], lines, ALL)
+        self.assertEqual((o.decoded_coverage.subtitle_sections, o.stream(0).get(Q.FRAME_COUNT).value), (2, 2))
+
+    def test_owned_key_names_in_nested_sections_are_not_read(self):
+        lines = frame(0, 5, 1, sections=['[SIDE_DATA]', 'pts=999999', 'stream_index=3', '[/SIDE_DATA]'])
+        reader, records = read_records(lines + subtitle('pts=888888'))
+        self.assertEqual((records[0].pts, records[0].stream_index, records[0].rejected), (5, 0, False))
+        self.assertEqual(reader.ignored_lines, 3)
+        o = decoded([stream(0)], lines, ALL)
+        self.assertNotIn('999999', all_text(o))
+
+    def test_unowned_frame_keys_are_ignored(self):
+        reader, records = read_records(frame(0, 5, 1, extra=['key_frame=1', 'pkt_dts=4']))
+        self.assertEqual((records[0].pts, reader.ignored_lines), (5, 0))
+
+    def test_a_repeated_owned_key_rejects_the_record_and_consumes_its_ordinal(self):
+        lines = frame(0, 1, 1, extra=['duration=2']) + frame(0, 2, 1, extra=['stream_index=0']) + frame(0, 3, 1)
+        _, records = read_records(lines)
+        self.assertEqual([(r.ordinal, r.rejected) for r in records], [(0, True), (1, True), (2, False)])
+        self.assertEqual(records[0].duration, FieldDefect.MALFORMED)
+        self.assertEqual((records[0].attributable_index, records[1].attributable_index), (0, None))
+        self.assertIsNone(records[2].attributable_index)  # a record that was not rejected
+        _, (bad_index,) = read_records(frame(-1, 1, 1, extra=['pts=1']))
+        self.assertIsNone(bad_index.attributable_index)
+
+    def test_field_constraints(self):
+        _, (record,) = read_records(frame(-1, '1.5', -1, nb_samples=0, best_effort='x'))
+        self.assertEqual(record, FrameRecord(0, FieldDefect.MALFORMED, False, FieldDefect.MALFORMED,
+                                             FieldDefect.MALFORMED, FieldDefect.MALFORMED, FieldDefect.MALFORMED))
+        _, (record,) = read_records(frame(0, -7, 0, nb_samples=1))
+        self.assertEqual((record.pts, record.duration, record.nb_samples), (-7, 0, 1))
+
+    def test_structural_failures_stop_and_keep_earlier_records(self):
+        bad = (['[FOO]'], ['[PIECE]'], ['[FRAME]', '[PIECE]'], ['[FRAME]', '[/SIDE_DATA]'], ['[/FRAME]'],
+               ['[SUBTITLE]', '[FRAME]'], ['[SUBTITLE]', '[SIDE_DATA]'], ['[FRAME]', '[FRAME]'],
+               ['[FRAME]', 'no separator'], ['stray=1'], ['[FRAME]', 'bad key=1'], ['[frame]'])
+        for tail in bad:
+            with self.subTest(tail=tail):
+                reader, records = read_records(frame(0, 1, 1) + [line.encode() for line in tail] + frame(0, 2, 1))
+                self.assertIs(reader.stopped, StopReason.MALFORMED_STRUCTURE)
+                self.assertFalse(reader.structurally_complete_end)
+                self.assertEqual([r.pts for r in records], [1])
+                self.assertEqual(reader.incomplete_record_discarded, tail[0] == '[FRAME]')  # a frame was open
+
+    def test_feeding_after_the_end_is_an_error(self):
+        reader, _ = read_records(frame(0, 1, 1))
+        with self.assertRaises(ObservationError):
+            reader.feed(b'[FRAME]')
+
+    def test_end_of_output_inside_a_subtitle_section(self):
+        lines = frame(0, 1, 1) + subtitle() + [b'[SUBTITLE]', b'text=1']
+        reader, records = read_records(lines)
+        self.assertFalse(reader.structurally_complete_end)
+        self.assertIs(reader.stopped, StopReason.NO)
+        self.assertEqual((len(records), reader.subtitle_sections, reader.incomplete_record_discarded), (1, 1, False))
+        o = decoded([stream(0)], lines, ALL)
+        self.assertFalse(o.decoded_execution.completed)
+        self.assertEqual(o.stream(0).get(Q.FRAME_COUNT).value, 1)
+
+    def test_end_of_output_inside_a_section_nested_in_a_frame_discards_it(self):
+        reader, records = read_records(frame(0, 1, 1) + [b'[FRAME]', b'pts=2', b'[SIDE_DATA]'])
+        self.assertEqual((len(records), reader.incomplete_record_discarded), (1, True))
+
+    def test_an_over_long_line_stops_the_pass(self):
+        reader = FrameReader(lambda record: None)
+        reader.feed(b'[FRAME]')
+        reader.line_too_long()
+        self.assertEqual((reader.stopped, reader.incomplete_record_discarded), (StopReason.LINE_TOO_LONG, True))
+
+    def test_nested_and_subtitle_sections_leave_retained_state_unchanged(self):
+        reader = FrameReader(lambda record: None)
+        for line in (b'[FRAME]', b'stream_index=0', b'pts=1'):
+            reader.feed(line)
+
+        def nested(count):
+            for n in range(count):
+                for line in (b'[SIDE_DATA]', b'[COMPONENT]', b'[PIECE]', b'v=%d' % n, b'[/PIECE]', b'[/COMPONENT]',
+                             b'[/SIDE_DATA]'):
+                    reader.feed(line)
+        nested(10)
+        baseline = BoundedStateTests.retained_size(reader)
+        nested(100_000)
+        self.assertLessEqual(BoundedStateTests.retained_size(reader), baseline + 64)
+        reader.feed(b'[/FRAME]')
+
+        def subtitles(count):
+            for n in range(count):
+                for line in (b'[SUBTITLE]', b't=%d' % n, b'[/SUBTITLE]'):
+                    reader.feed(line)
+        subtitles(10)
+        baseline = BoundedStateTests.retained_size(reader)
+        subtitles(100_000)
+        self.assertLessEqual(BoundedStateTests.retained_size(reader), baseline + 64)
+        self.assertEqual(reader.subtitle_sections, 100_010)
+
+
+class DecodedPrivacyTests(unittest.TestCase):
+    """Criterion 9 (value level): identifying text in any frame-pass line is never retained."""
+
+    def test_identifying_text_is_absent_from_the_shareable_object(self):
+        secret = 'jdoe-private-diary'
+        lines = (frame(0, 0, nb_samples=1024, extra=[f'title={secret}'],
+                       sections=['[SIDE_DATA]', f'side_data_type={secret}', '[/SIDE_DATA]'])
+                 + subtitle(f'text={secret}') + frame(0, secret, nb_samples=secret)
+                 + frame(0, 21, nb_samples=1024, extra=[f'pts={secret}']))
+        o = decoded([aac()], lines, ALL)
+        self.assertEqual(o.decoded_coverage.subtitle_sections, 1)
+        self.assertNotIn('jdoe', all_text(o))
+
+
+class DecodedBoundedStateTests(unittest.TestCase):
+    """Criterion 10a: the decoded aggregator's retained state is constant over 1,000,000 frames, with breaks,
+    untested boundaries and rejected records."""
+
+    def test_retained_state_does_not_grow_with_frames(self):
+        interpreted = interpret_metadata(metadata_json(stream(0), aac('1/48000', index=1)),
+                                         ObservationOperation.new())
+        decoded_pass = DecodedPass(interpreted, ALL)
+        cycle = []
+        for n in range(1000):
+            if n % 2:
+                pts = n * 1024 + (n % 7)  # breaks of up to 6 ticks
+                cycle += frame(1, pts if n % 5 else 'N/A', nb_samples=1024)  # untested boundaries
+            else:
+                cycle += frame(0, n, n % 3, best_effort=n + 1)
+            if n % 100 == 0:
+                cycle += frame(1, n, extra=['pts=1'])  # an attributable rejected record
+        feed = decoded_pass.reader.feed
+        for line in cycle * 10:
+            feed(line)
+        baseline = BoundedStateTests.retained_size(decoded_pass)
+        for _ in range(990):
+            for line in cycle:
+                feed(line)
+        decoded_pass.reader.end_of_output()
+        aggregator = decoded_pass.aggregator
+        self.assertEqual((aggregator.attributed, aggregator.malformed), (1_000_000, 10_000))
+        self.assertLessEqual(BoundedStateTests.retained_size(decoded_pass), baseline + 512)
+        s = decoded_pass.aggregator._streams[1]
+        self.assertEqual(len(s.examples), 3)
+        self.assertGreater(s.breaks, 3)
 
 
 if __name__ == '__main__':
