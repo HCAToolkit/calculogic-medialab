@@ -394,10 +394,6 @@ class AccumulatorTests(unittest.TestCase):
             self.assertTrue(all(len(v) == 3 for v in g.examples.values()))
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class BoundaryErrorPrivacyTests(unittest.TestCase):
     """Criterion 9: errors at the new boundaries are ObservationError with fixed text, never the rejected value,
     a cause or a context (PO1-R4, as PO2-I5)."""
@@ -426,3 +422,7 @@ class BoundaryErrorPrivacyTests(unittest.TestCase):
                 self.assertEqual(len(caught.exception.args), 1)
                 self.assertIsNone(caught.exception.__cause__)
                 self.assertTrue(caught.exception.__suppress_context__ or caught.exception.__context__ is None)
+
+
+if __name__ == '__main__':
+    unittest.main()
