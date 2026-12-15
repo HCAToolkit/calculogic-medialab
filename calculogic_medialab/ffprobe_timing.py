@@ -1,23 +1,28 @@
 """FFprobe-specific interpretation for stream timing observations; see docs/ARCHITECTURE.md (ffprobe_timing.py).
 
-Issue #29 (PO-1). No I/O: this module consumes FFprobe output that media.py has already read (metadata JSON
-bytes, packet lines) and never starts a process. It owns the exact numeric parser (`probe_value`, moved
-unchanged from media.py, which re-exports it), the field selections of both passes, field constraints, text
-validation, the packet record grammar and incremental per-stream aggregation. Results are the provider-neutral
-values of media_observations.py.
+Issue #29 (PO-1) and issue #33 (PO-2). No I/O: this module consumes FFprobe output that media.py has already
+read (metadata JSON bytes, packet and frame lines) and never starts a process. It owns the exact numeric parser
+(`probe_value`, moved unchanged from media.py, which re-exports it), the field selections of every pass, field
+constraints, text validation, the packet and frame record grammars and incremental per-stream aggregation. The
+frame reader and the decoded aggregator are separate units joined by one internal record type, `FrameRecord`.
+Results are the provider-neutral values of media_observations.py.
 
 Failures it raises name fields, stream indexes and pass kinds only, and are raised outside any exception
 handler, so they carry no cause or context. Provider text that fails validation is never kept in any form.
 """
 import json
 import re
+from dataclasses import dataclass
+from enum import Enum
 from fractions import Fraction
 from .media_observations import (
-    FORMAT_QUANTITIES, JSON_INTEGER, MAX_SIDE_DATA_EXAMPLES, STREAM_METADATA_QUANTITIES, ContributingRecord,
-    CoordinateRef, CoordinateSystem, FormatObservation, InferenceMethod, Inferred, Measured, ObservationError,
-    PacketPassCoverage, PassKind, PassRef, PassSelection, Provenance, ProviderText, Qualification, Quantity,
-    Reported, SideDataExample, SkipReason, StopReason, StreamObservation, StreamRef, StreamTimingObservations, Ticks,
-    TimeBase, Unknown, UnknownReason)
+    DECODED_INPUTS, FORMAT_QUANTITIES, JSON_INTEGER, MAX_CONTINUITY_EXAMPLES, MAX_SIDE_DATA_EXAMPLES,
+    STREAM_METADATA_QUANTITIES, ContinuityExample, ContributingAudioFrame, ContributingFrame, ContributingRecord,
+    CoordinateRef, CoordinateSystem, DecodedInclusion, DecodeSelection, FormatObservation, FramePassCoverage,
+    InferenceMethod, Inferred, Measured, ObservationError, PacketPassCoverage, PassKind, PassRef, PassSelection,
+    Provenance, ProviderText, Qualification, Quantity, RationalTicks, Reported, SideDataExample, SkipReason,
+    StopReason, StreamObservation, StreamRef, StreamTimingObservations, Ticks, TimeBase, Unknown, UnknownReason,
+    decoded_inclusion)
 
 
 # --- Exact numeric parser (moved unchanged from media.py) ---------------------------------------------------
@@ -69,9 +74,20 @@ PACKET_SELECTION = PassSelection(
     'packet=stream_index,pts,dts,duration:packet_side_data=skip_samples,discard_padding')
 
 
+# The decoded pass (PO-2): one frame selection, with a stream specifier for audio-only decoding. No side-data,
+# tag, log or subtitle field is requested; pkt_duration (removed in FFprobe 7) and no frame-level sample rate.
+FRAME_FIELDS = ('stream_index', 'pts', 'best_effort_timestamp', 'duration', 'nb_samples')
+_FRAME_ENTRIES = 'frame=' + ','.join(FRAME_FIELDS)
+DECODED_SELECTIONS = {
+    DecodeSelection.AUDIO_ONLY: PassSelection(PassKind.DECODED, 'default', _FRAME_ENTRIES, 'a'),
+    DecodeSelection.ALL: PassSelection(PassKind.DECODED, 'default', _FRAME_ENTRIES),
+}
+
+
 def pass_arguments(selection):
     """FFprobe arguments for a pass, without the program name or the source path."""
-    return ('-v', 'error', '-show_entries', selection.entries, '-of', selection.writer)
+    streams = () if selection.stream_specifier is None else ('-select_streams', selection.stream_specifier)
+    return ('-v', 'error', *streams, '-show_entries', selection.entries, '-of', selection.writer)
 
 
 # --- Text validation (the only retained provider text) ------------------------------------------------------
@@ -347,7 +363,15 @@ _PACKET_KEYS = frozenset((b'stream_index', b'pts', b'dts', b'duration'))
 _SIDE_DATA_KEYS = (b'skip_samples', b'discard_padding')
 _SIDE_DATA_KEY_SET = frozenset(_SIDE_DATA_KEYS)
 _OUTSIDE, _IN_PACKET, _IN_SIDE_DATA = 0, 1, 2
-_ABSENT, _BAD = object(), object()  # field outcomes besides an int value
+
+
+class FieldDefect(Enum):
+    """Why a packet or frame field has no usable value."""
+    MISSING = 'missing'      # absent, or N/A
+    MALFORMED = 'malformed'  # present but failing its syntax or constraint
+
+
+_ABSENT, _BAD = FieldDefect.MISSING, FieldDefect.MALFORMED  # field outcomes besides an int value
 
 
 def _packet_int(raw):
@@ -692,19 +716,450 @@ def _examples(side, time_base):
     return tuple(examples)
 
 
+# --- Frame record grammar (decoded pass, PO-2) -----------------------------------------------------------------
+
+# The sections FFprobe 6.1.1, 7.1.1 and 9.1 declare for decoded frames (`ffprobe -sections`), each with the one
+# section it may appear in directly (None: top level). The default writer prints names in upper case and no array
+# wrappers. Only [FRAME] owns keys; the contents of every other section are counted, never read.
+_FRAME_SECTIONS = {
+    b'FRAME': None, b'SUBTITLE': None, b'SIDE_DATA': b'FRAME', b'TIMECODE': b'SIDE_DATA',
+    b'COMPONENT': b'SIDE_DATA', b'PIECE': b'COMPONENT'}
+_FRAME_KEYS = tuple(field.encode() for field in FRAME_FIELDS)
+_SECTION_LINE = re.compile(rb'\[(/?)([A-Z_]+)\]')
+
+
+def _frame_int(raw, minimum=None, exclusive=False):
+    """A frame field's int under its constraint, or a FieldDefect."""
+    value = _packet_int(raw)
+    if type(value) is int and minimum is not None and (value <= minimum if exclusive else value < minimum):
+        return _BAD
+    return value
+
+
+@dataclass(frozen=True)
+class FrameRecord:
+    """One decoded frame record as the reader read it: the seam between the frame reader and its consumers
+    (the decoded aggregator now, a timestamp-sequence consumer in PO-3). Internal to the provider; not an
+    observation. Each owned field is its int value or a FieldDefect: MISSING when absent or N/A, MALFORMED when
+    its text fails its constraint or the key occurred more than once. `rejected` records a repeated owned key: no
+    field of a rejected record is used, and it is attributable to a stream only when `stream_index` is an int
+    (it occurred once and is valid)."""
+    ordinal: int
+    stream_index: object
+    rejected: bool
+    pts: object
+    best_effort_timestamp: object
+    duration: object
+    nb_samples: object
+
+    @property
+    def attributable_index(self):
+        """The stream index of a rejected record that names one validly, else None."""
+        return self.stream_index if self.rejected and type(self.stream_index) is int else None
+
+
+class FrameReader:
+    """Incremental reader of the decoded pass's default-writer output, one line at a time. It hands each
+    completed [FRAME] to `consume` as a FrameRecord.
+
+    Same consumer protocol as PacketAggregator: `feed` returns False when the pass must stop (malformed
+    structure); `line_too_long` records the reader's stop for an over-long line; `end_of_output` records a
+    physical end of output. Retained state: the open section path (at most 4 names, bounded by the section
+    table), the open record's owned fields and the counters below, however many sections or subtitle events occur.
+    """
+
+    def __init__(self, consume):
+        self._consume = consume
+        self._path = []
+        self._next_ordinal = 0
+        self._ordinal = None
+        self._fields = None    # owned key -> raw value, for the open frame
+        self._repeated = None  # owned keys that occurred more than once in the open frame
+        self.stopped = StopReason.NO
+        self.structurally_complete_end = False
+        self.incomplete_record_discarded = False
+        self.subtitle_sections = 0  # completed [SUBTITLE] sections only
+        self.ignored_lines = 0      # key=value lines inside non-frame sections; never read
+
+    def feed(self, line):
+        if self.stopped is not StopReason.NO or self.structurally_complete_end:
+            raise ObservationError('The decoded pass has already ended')
+        section = _SECTION_LINE.fullmatch(line)
+        if section is not None:
+            closing, name = section.groups()
+            return self._close(name) if closing else self._open(name)
+        key, separator, value = line.partition(b'=')
+        if not separator or not self._path or not _KEY_BYTES.fullmatch(key):
+            return self._stop(StopReason.MALFORMED_STRUCTURE)
+        if self._path[-1] == b'FRAME':
+            if key in _FRAME_KEYS:  # an unowned key directly in a frame is ignored, as PO-1 ignores unselected keys
+                if key in self._fields:
+                    self._repeated.add(key)
+                self._fields[key] = value
+        else:
+            self.ignored_lines += 1
+        return True
+
+    def line_too_long(self):
+        self._stop(StopReason.LINE_TOO_LONG)
+
+    def end_of_output(self):
+        if self.stopped is not StopReason.NO:
+            return
+        if self._path:  # inside a section: structurally incomplete
+            self._abandon_open_sections()
+        else:
+            self.structurally_complete_end = True
+
+    def _open(self, name):
+        if name not in _FRAME_SECTIONS or _FRAME_SECTIONS[name] != (self._path[-1] if self._path else None):
+            return self._stop(StopReason.MALFORMED_STRUCTURE)
+        self._path.append(name)
+        if name == b'FRAME':
+            self._ordinal, self._next_ordinal = self._next_ordinal, self._next_ordinal + 1
+            self._fields, self._repeated = {}, set()
+        return True
+
+    def _close(self, name):
+        if not self._path or self._path[-1] != name:
+            return self._stop(StopReason.MALFORMED_STRUCTURE)
+        self._path.pop()
+        if name == b'FRAME':
+            self._emit()
+        elif name == b'SUBTITLE':
+            self.subtitle_sections += 1
+        return True
+
+    def _stop(self, reason):
+        self.stopped = reason
+        if self._path:
+            self._abandon_open_sections()
+        return False
+
+    def _abandon_open_sections(self):
+        """An open frame is discarded; an unfinished subtitle section discards no frame and is not counted."""
+        if b'FRAME' in self._path:
+            self.incomplete_record_discarded = True
+        self._path = []
+        self._fields = self._repeated = None
+
+    def _field(self, key, minimum=None, exclusive=False):
+        if key in self._repeated:
+            return _BAD
+        return _frame_int(self._fields.get(key), minimum, exclusive)
+
+    def _emit(self):
+        record = FrameRecord(
+            self._ordinal, self._field(b'stream_index', 0), bool(self._repeated), self._field(b'pts'),
+            self._field(b'best_effort_timestamp'), self._field(b'duration', 0), self._field(b'nb_samples', 0, True))
+        self._fields = self._repeated = None
+        self._consume(record)
+
+
+# --- Decoded aggregation (PO-2) --------------------------------------------------------------------------------
+
+class _Counts:
+    """Per-reason skip counts, kept only for the reasons a quantity can have."""
+    __slots__ = ('counts',)
+
+    def __init__(self):
+        self.counts = {}
+
+    def add(self, reason):
+        self.counts[reason] = self.counts.get(reason, 0) + 1
+
+    def pairs(self):
+        return tuple((reason, self.counts[reason]) for reason in SkipReason if reason in self.counts)
+
+
+def _defect_reason(value, missing, malformed):
+    return missing if value is _ABSENT else malformed
+
+
+class _DecodedStream:
+    """Bounded aggregates of one included stream: counters, extremes, one end candidate, the previous attributed
+    frame's pts and nb_samples, the pending rejected-record flag and at most three continuity examples."""
+    __slots__ = ('audio', 'ticks_per_sample', 'count', 'pts', 'best_effort_differs', 'best_effort_contributing',
+                 'best_effort_skips', 'samples', 'samples_contributing', 'samples_skips', 'end', 'end_contributing',
+                 'end_skips', 'has_previous', 'previous_pts', 'previous_samples', 'rejected_since_previous',
+                 'tested', 'untested', 'eligible_untested', 'breaks', 'examples', 'continuity_skips')
+
+    def __init__(self, audio, ticks_per_sample):
+        self.audio = audio
+        self.ticks_per_sample = ticks_per_sample  # 1 / (sample_rate * time_base), or None when an input is unknown
+        self.count = 0
+        self.pts = _Series()
+        self.best_effort_differs = self.best_effort_contributing = 0
+        self.best_effort_skips = _Counts()
+        self.samples = self.samples_contributing = 0
+        self.samples_skips = _Counts()
+        self.end = None  # (end, ordinal, pts, extent)
+        self.end_contributing = 0
+        self.end_skips = _Counts()
+        self.has_previous = False
+        self.previous_pts = self.previous_samples = None
+        self.rejected_since_previous = False
+        self.tested = self.untested = self.eligible_untested = self.breaks = 0
+        self.examples = []  # (ordinal, pts, gap), at most MAX_CONTINUITY_EXAMPLES
+        self.continuity_skips = _Counts()
+
+    def add(self, record):
+        self.count += 1
+        pts, best_effort = record.pts, record.best_effort_timestamp
+        pts_ok, best_effort_ok = type(pts) is int, type(best_effort) is int
+        pts_reason = None if pts_ok else _defect_reason(pts, SkipReason.MISSING_PTS, SkipReason.MALFORMED_PTS)
+        self.pts.add(pts)
+        if pts_ok or best_effort_ok:
+            self.best_effort_contributing += 1
+            if not (pts_ok and best_effort_ok) or pts != best_effort:
+                self.best_effort_differs += 1
+        else:  # neither usable: skipped, never counted as agreement
+            self.best_effort_skips.add(pts_reason)
+            self.best_effort_skips.add(_defect_reason(
+                best_effort, SkipReason.MISSING_BEST_EFFORT, SkipReason.MALFORMED_BEST_EFFORT))
+        if self.audio:
+            self._add_audio(record.ordinal, pts, pts_ok, pts_reason, record.nb_samples)
+        else:
+            self._add_end(record.ordinal, pts, pts_ok, pts_reason, record.duration, pts + record.duration
+                          if pts_ok and type(record.duration) is int else None,
+                          SkipReason.MISSING_DURATION, SkipReason.MALFORMED_DURATION)
+
+    def _add_end(self, ordinal, pts, pts_ok, pts_reason, extent, end, missing, malformed):
+        if end is not None:
+            self.end_contributing += 1
+            if self.end is None or end > self.end[0]:  # ties keep the first encountered
+                self.end = (end, ordinal, pts, extent)
+            return
+        if not pts_ok:
+            self.end_skips.add(pts_reason)
+        if type(extent) is not int:
+            self.end_skips.add(_defect_reason(extent, missing, malformed))
+
+    def _add_audio(self, ordinal, pts, pts_ok, pts_reason, samples):
+        samples_ok = type(samples) is int
+        if samples_ok:
+            self.samples += samples
+            self.samples_contributing += 1
+        else:
+            self.samples_skips.add(_defect_reason(samples, SkipReason.MISSING_SAMPLES, SkipReason.MALFORMED_SAMPLES))
+        if pts_ok and samples_ok and self.ticks_per_sample is None:
+            self.end_contributing += 1  # the evidence exists; the end needs the unknown inputs
+        else:
+            end = pts + samples * self.ticks_per_sample if pts_ok and samples_ok else None
+            self._add_end(ordinal, pts, pts_ok, pts_reason, samples, end,
+                          SkipReason.MISSING_SAMPLES, SkipReason.MALFORMED_SAMPLES)
+        self._add_boundary(ordinal, pts, pts_ok, pts_reason, samples if samples_ok else None)
+
+    def _add_boundary(self, ordinal, pts, pts_ok, pts_reason, samples):
+        """The boundary rule: the boundary into this frame from the previous attributed frame of the stream."""
+        skips = self.continuity_skips
+        if not self.has_previous:
+            skips.add(SkipReason.FIRST_FRAME)
+        else:
+            reasons = []
+            if not pts_ok:
+                reasons.append(pts_reason)
+            if self.previous_pts is None:
+                reasons.append(SkipReason.BOUNDARY_PREVIOUS_PTS_UNUSABLE)
+            if self.previous_samples is None:
+                reasons.append(SkipReason.BOUNDARY_PREVIOUS_SAMPLES_UNUSABLE)
+            if self.rejected_since_previous:
+                reasons.append(SkipReason.BOUNDARY_AFTER_REJECTED_RECORD)
+            if not reasons and self.ticks_per_sample is None:
+                self.eligible_untested += 1
+                reasons.append(SkipReason.BOUNDARY_INPUTS_UNAVAILABLE)
+            if reasons:
+                self.untested += 1
+                for reason in reasons:
+                    skips.add(reason)
+            else:
+                self.tested += 1
+                gap = pts - (self.previous_pts + self.previous_samples * self.ticks_per_sample)
+                if abs(gap) >= 1:
+                    self.breaks += 1
+                    if len(self.examples) < MAX_CONTINUITY_EXAMPLES:
+                        self.examples.append((ordinal, pts, gap))
+        self.has_previous = True
+        self.previous_pts = pts if pts_ok else None
+        self.previous_samples = samples
+        self.rejected_since_previous = False
+
+
+class DecodedAggregator:
+    """Incremental consumer of FrameRecords: frame coverage, and per included stream the bounded aggregates of
+    `_DecodedStream`. Retained state is bounded by the number of declared streams, not the number of frames."""
+
+    def __init__(self, declared, included):
+        """`declared`: the stream indexes the metadata pass declared. `included`: index -> (audio, ticks per
+        sample or None) for the included streams."""
+        self._declared = frozenset(declared)
+        self._streams = {index: _DecodedStream(audio, ticks_per_sample)
+                         for index, (audio, ticks_per_sample) in included.items()}
+        self.encountered = self.malformed = self.without_stream_index = self.malformed_stream_index = 0
+        self.unassigned = self.not_included = self.attributed = 0
+
+    def add(self, record):
+        self.encountered += 1
+        index = record.stream_index
+        if record.rejected:
+            self.malformed += 1
+            stream = self._streams.get(record.attributable_index)
+            if stream is not None:
+                stream.rejected_since_previous = True  # breaks continuity adjacency for that stream
+            return
+        if index is _ABSENT:
+            self.without_stream_index += 1
+        elif index is _BAD:
+            self.malformed_stream_index += 1
+        elif index not in self._declared:
+            self.unassigned += 1
+        elif index not in self._streams:
+            self.not_included += 1
+        else:
+            self.attributed += 1
+            self._streams[index].add(record)
+
+    def stream_decoded(self, stream_ref, time_base, sample_rate, completed):
+        """The decoded quantities and continuity examples of one included stream, by the availability rule."""
+        return _decoded_values(self._streams[stream_ref.index], stream_ref, time_base, sample_rate, completed)
+
+
+def _decoded_values(agg, stream_ref, time_base, sample_rate, completed):
+    operation = stream_ref.operation
+    pass_ref = PassRef(operation, PassKind.DECODED)
+    coordinate = CoordinateRef(operation, CoordinateSystem.DECODED_PRESENTATION, stream_ref)
+    count = agg.count
+    no_records_failed = count == 0 and not completed
+    absent = UnknownReason.INSUFFICIENT_RECORDS if completed else UnknownReason.FAILED
+    inputs = {Quantity.SAMPLE_RATE: sample_rate, Quantity.TIME_BASE: time_base}
+    missing = tuple((stream_ref, quantity) for quantity in DECODED_INPUTS
+                    if not isinstance(inputs[quantity], (Reported, TimeBase))) if agg.audio else ()
+
+    def qualification(contributing, reasons=()):
+        return Qualification(pass_ref, count, contributing, count - contributing, reasons)
+
+    def counted(quantity, value, contributing=None, reasons=()):
+        if no_records_failed:
+            return Unknown(quantity, UnknownReason.FAILED, pass_ref=pass_ref)
+        return Measured(quantity, value, pass_ref, qualification(count if contributing is None else contributing,
+                                                                 reasons))
+
+    def position(quantity, value, series_qualification):
+        if value is None:
+            return Unknown(quantity, absent, coordinate, pass_ref)
+        return Measured(quantity, Ticks(value, time_base), pass_ref, series_qualification, coordinate)
+
+    pts = agg.pts
+    pts_reasons = _reasons((SkipReason.MISSING_PTS, pts.missing), (SkipReason.MALFORMED_PTS, pts.malformed))
+    pts_q = qualification(pts.usable, pts_reasons)
+    end_q = qualification(agg.end_contributing, agg.end_skips.pairs())
+    if agg.end_contributing == 0:
+        end = Unknown(Quantity.MAX_PRESENTED_END, absent, coordinate, pass_ref)
+    elif agg.audio and missing:
+        end = Unknown(Quantity.MAX_PRESENTED_END, UnknownReason.INPUT_UNAVAILABLE, coordinate, pass_ref, missing)
+    elif agg.audio:
+        value, ordinal, end_pts, samples = agg.end
+        frame = ContributingAudioFrame(stream_ref, ordinal, Ticks(end_pts, time_base), samples)
+        end = Inferred(Quantity.MAX_PRESENTED_END, RationalTicks(value, time_base),
+                       InferenceMethod.MAX_PTS_PLUS_SAMPLES, (frame, sample_rate), end_q, coordinate)
+    else:
+        value, ordinal, end_pts, duration = agg.end
+        frame = ContributingFrame(stream_ref, ordinal, Ticks(end_pts, time_base), Ticks(duration, time_base))
+        end = Inferred(Quantity.MAX_PRESENTED_END, Ticks(value, time_base), InferenceMethod.MAX_PTS_PLUS_DURATION,
+                       (frame,), end_q, coordinate)
+    decoded = (
+        counted(Quantity.FRAME_COUNT, count),
+        position(Quantity.FIRST_PRESENTED_PTS, pts.first, pts_q),
+        position(Quantity.LAST_PRESENTED_PTS, pts.last, pts_q),
+        position(Quantity.MIN_PRESENTED_PTS, pts.minimum, pts_q),
+        position(Quantity.MAX_PRESENTED_PTS, pts.maximum, pts_q),
+        counted(Quantity.NON_INCREASING_PRESENTED_PTS_COUNT, pts.non_increasing, pts.usable, pts_reasons),
+        counted(Quantity.TESTED_PRESENTED_PTS_PAIRS, pts.pairs, pts.usable, pts_reasons),
+        counted(Quantity.BEST_EFFORT_DIFFERS_COUNT, agg.best_effort_differs, agg.best_effort_contributing,
+                agg.best_effort_skips.pairs()),
+        end,
+    )
+    if not agg.audio:
+        return decoded, ()
+    continuity_reasons = agg.continuity_skips.pairs()
+    if missing and agg.eligible_untested and not no_records_failed:
+        breaks = Unknown(Quantity.CONTINUITY_BREAKS, UnknownReason.INPUT_UNAVAILABLE, pass_ref=pass_ref,
+                         missing_inputs=missing)
+    else:
+        breaks = counted(Quantity.CONTINUITY_BREAKS, agg.breaks, agg.tested, continuity_reasons)
+    decoded += (
+        counted(Quantity.DECODED_SAMPLE_COUNT, agg.samples, agg.samples_contributing, agg.samples_skips.pairs()),
+        counted(Quantity.CONTINUITY_TESTED_BOUNDARIES, agg.tested, agg.tested, continuity_reasons),
+        counted(Quantity.CONTINUITY_UNTESTED_BOUNDARIES, agg.untested, agg.tested, continuity_reasons),
+        breaks,
+    )
+    examples = () if not isinstance(breaks, Measured) else tuple(
+        ContinuityExample(ordinal, Ticks(example_pts, time_base), gap) for ordinal, example_pts, gap in agg.examples)
+    return decoded, examples
+
+
+class DecodedPass:
+    """The decoded pass of one operation: its selection, the inclusion of every declared stream, and the frame
+    reader feeding the decoded aggregator. `reader` is the line consumer media.py drives."""
+
+    def __init__(self, metadata, selection):
+        if selection not in DECODED_SELECTIONS:
+            raise ObservationError('A decoded pass needs the audio_only or all decode selection')
+        self.selection = selection
+        self.pass_selection = DECODED_SELECTIONS[selection]
+        codec_type_at = STREAM_METADATA_QUANTITIES.index(Quantity.CODEC_TYPE)
+        sample_rate_at = STREAM_METADATA_QUANTITIES.index(Quantity.SAMPLE_RATE)
+        self.inclusions, included = {}, {}
+        for index, values in metadata.streams:
+            codec_type = values[codec_type_at]
+            inclusion = self.inclusions[index] = decoded_inclusion(selection, codec_type)
+            if inclusion is DecodedInclusion.INCLUDED:
+                audio = codec_type.value == 'audio'
+                sample_rate, time_base = values[sample_rate_at], metadata.time_base(index)
+                usable = isinstance(sample_rate, Reported) and isinstance(time_base, TimeBase)
+                included[index] = (audio, 1 / (sample_rate.value * time_base.value) if audio and usable else None)
+        self.aggregator = DecodedAggregator(metadata.indexes, included)
+        self.reader = FrameReader(self.aggregator.add)
+
+    def coverage(self, operation):
+        a, r = self.aggregator, self.reader
+        return FramePassCoverage(
+            PassRef(operation, PassKind.DECODED), a.encountered, a.malformed, a.without_stream_index,
+            a.malformed_stream_index, a.unassigned, a.not_included, a.attributed, r.incomplete_record_discarded,
+            r.subtitle_sections, r.ignored_lines)
+
+
 # --- Assembly ------------------------------------------------------------------------------------------------
 
-def assemble_observations(metadata, aggregator, metadata_execution, packet_execution, evidence_outcome):
-    """The shareable observation set of one operation from its interpreted passes."""
+def assemble_observations(metadata, aggregator, metadata_execution, packet_execution, evidence_outcome,
+                          decoded=None, decoded_execution=None):
+    """The shareable observation set of one operation from its interpreted passes. `decoded` is the operation's
+    DecodedPass, with its `decoded_execution`, or None when decoding was off."""
     operation = metadata.operation
     completed = packet_execution.completed
+    decoded_completed = decoded_execution is not None and decoded_execution.completed
+    sample_rate_at = STREAM_METADATA_QUANTITIES.index(Quantity.SAMPLE_RATE)
     streams = []
     for index, values in metadata.streams:
         stream_ref = StreamRef(operation, index)
-        packets, skip_examples, discard_examples = aggregator.stream_packets(
-            stream_ref, metadata.time_base(index), completed)
-        streams.append(StreamObservation(stream_ref, values, packets, skip_examples, discard_examples))
-    provenance = Provenance(PROVIDER, metadata.tool_version, (METADATA_SELECTION, PACKET_SELECTION))
+        time_base = metadata.time_base(index)
+        packets, skip_examples, discard_examples = aggregator.stream_packets(stream_ref, time_base, completed)
+        inclusion, decoded_values, continuity_examples = DecodedInclusion.NOT_REQUESTED, (), ()
+        if decoded is not None:
+            inclusion = decoded.inclusions[index]
+            if inclusion is DecodedInclusion.INCLUDED:
+                decoded_values, continuity_examples = decoded.aggregator.stream_decoded(
+                    stream_ref, time_base, values[sample_rate_at], decoded_completed)
+        streams.append(StreamObservation(stream_ref, values, packets, skip_examples, discard_examples, inclusion,
+                                         decoded_values, continuity_examples))
+    selections = (METADATA_SELECTION, PACKET_SELECTION)
+    if decoded is None:
+        provenance = Provenance(PROVIDER, metadata.tool_version, selections)
+        return StreamTimingObservations(
+            operation, tuple(streams), metadata.format, metadata_execution, packet_execution,
+            aggregator.coverage(operation), evidence_outcome, provenance)
+    provenance = Provenance(PROVIDER, metadata.tool_version, selections + (decoded.pass_selection,))
     return StreamTimingObservations(
         operation, tuple(streams), metadata.format, metadata_execution, packet_execution,
-        aggregator.coverage(operation), evidence_outcome, provenance)
+        aggregator.coverage(operation), evidence_outcome, provenance, decoded.selection, decoded_execution,
+        decoded.coverage(operation))

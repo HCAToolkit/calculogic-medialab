@@ -11,8 +11,8 @@ from pathlib import Path
 from . import ffprobe_timing
 from .identity import FileLocator, SizeMtimeEvidence, check_evidence
 from .media_observations import (
-    LocalObservationContext, ObservationError, ObservationOperation, ObservationResult, PassExecution, PassKind,
-    PassRef, StopReason)
+    DecodeSelection, LocalObservationContext, ObservationError, ObservationOperation, ObservationResult,
+    PassExecution, PassKind, PassRef, StopReason, _member)
 
 
 def _is_legacy_symlink_loop(exc):
@@ -176,37 +176,47 @@ def _run_metadata_pass(path, pass_ref):
     return output, PassExecution(pass_ref, True, True, 0, counter.count, StopReason.NO, True)
 
 
-def _run_packet_pass(path, aggregator, pass_ref):
+def _run_streaming_pass(path, selection, consumer, pass_ref):
+    """Run one line-streaming pass (packets or decoded frames) into `consumer`, which has `feed`, `line_too_long`,
+    `end_of_output`, `stopped` and `structurally_complete_end`. A pass that cannot start is recorded, not raised,
+    so the earlier passes' observations are still returned. The child is owned from the moment it exists."""
     try:
-        process = _start(ffprobe_timing.PACKET_SELECTION, path)
+        process = _start(selection, path)
     except OSError:
         process = None
-    if process is None:  # recorded, not raised: metadata observations are still returned
+    if process is None:
         return PassExecution(pass_ref, True, False, None, 0, StopReason.NO, False)
     counter, normal = None, False
     try:  # the child is owned from here: every exit path below reaps it
         counter = _start_counter(process)
         for line in _bounded_lines(process.stdout):
             if line is _TOO_LONG:
-                aggregator.line_too_long()
+                consumer.line_too_long()
                 break
-            if not aggregator.feed(line):
+            if not consumer.feed(line):
                 break
         else:
-            aggregator.end_of_output()
+            consumer.end_of_output()
         normal = True
     finally:
-        _finish(process, counter, terminate=not normal or aggregator.stopped is not StopReason.NO)
-    return PassExecution(pass_ref, True, True, process.returncode, counter.count, aggregator.stopped,
-                         aggregator.structurally_complete_end)
+        _finish(process, counter, terminate=not normal or consumer.stopped is not StopReason.NO)
+    return PassExecution(pass_ref, True, True, process.returncode, counter.count, consumer.stopped,
+                         consumer.structurally_complete_end)
 
 
-def observe_stream_timing(source):
-    """Observe one source's stream timing read only, with one metadata pass and one streaming packet pass.
+def _run_packet_pass(path, aggregator, pass_ref):
+    return _run_streaming_pass(path, ffprobe_timing.PACKET_SELECTION, aggregator, pass_ref)
+
+
+def observe_stream_timing(source, *, decode=DecodeSelection.OFF):
+    """Observe one source's stream timing read only, with one metadata pass, one streaming packet pass and, when
+    `decode` is `audio_only` or `all`, one streaming decoded pass (issue #33, PO-2). Decoding reads and decodes
+    every selected stream in full; video decoding, under `all`, dominates its cost.
 
     Returns an ObservationResult: `result.observations` is shareable; `result.local` (and so the result as a
     whole) is machine-local. The passes are bracketed by revision evidence, and only its outcome is shared.
     """
+    _member(decode, DecodeSelection, 'a decode selection')
     path = resolve_source_file(source)
     initial = observe_regular_file(path)
     operation = ObservationOperation.new()
@@ -214,9 +224,15 @@ def observe_stream_timing(source):
     metadata = ffprobe_timing.interpret_metadata(output, operation)
     aggregator = ffprobe_timing.PacketAggregator(metadata.indexes)
     packet_execution = _run_packet_pass(path, aggregator, PassRef(operation, PassKind.PACKETS))
+    decoded, decoded_execution = None, None
+    if decode is not DecodeSelection.OFF:
+        decoded = ffprobe_timing.DecodedPass(metadata, decode)
+        decoded_execution = _run_streaming_pass(
+            path, decoded.pass_selection, decoded.reader, PassRef(operation, PassKind.DECODED))
     locator = FileLocator(str(path))
     final = observe_file_evidence(locator)
     evidence_check = check_evidence(initial, final)
     observations = ffprobe_timing.assemble_observations(
-        metadata, aggregator, metadata_execution, packet_execution, evidence_check.outcome)
+        metadata, aggregator, metadata_execution, packet_execution, evidence_check.outcome, decoded,
+        decoded_execution)
     return ObservationResult(observations, LocalObservationContext(operation, locator, initial, final, evidence_check))
