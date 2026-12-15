@@ -825,15 +825,20 @@ class RealFixtureTests(unittest.TestCase):
         self.assertNotEqual(first, second)
 
     def test_decoded_pass_is_read_only(self):
-        # S1 and G4 under `all` also run the PO-3 cadence analysis (issue #35, criterion 10)
-        for name in ('S1.mkv', 'G4.mkv'):
-            with self.subTest(name):
-                before = {p.name: (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes()) for p in self.dir.iterdir()}
-                result = media.observe_stream_timing(self.dir / name, decode=ALL)
-                after = {p.name: (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes()) for p in self.dir.iterdir()}
-                self.assertEqual(before, after)
-                self.assertIs(result.observations.evidence_outcome, EvidenceOutcome.MATCH)
-                self.assertTrue(result.observations.stream(0).grid_tests)
+        before = {p.name: (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes()) for p in self.dir.iterdir()}
+        result = media.observe_stream_timing(self.dir / 'S1.mkv', decode=ALL)
+        after = {p.name: (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes()) for p in self.dir.iterdir()}
+        self.assertEqual(before, after)
+        self.assertIs(result.observations.evidence_outcome, EvidenceOutcome.MATCH)
+
+    def test_decoded_pass_with_the_cadence_analysis_is_read_only(self):
+        """PO-3 criterion 10: G4 has a skip, so the analysis records departures and examples."""
+        before = {p.name: (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes()) for p in self.dir.iterdir()}
+        result = media.observe_stream_timing(self.dir / 'G4.mkv', decode=ALL)
+        after = {p.name: (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes()) for p in self.dir.iterdir()}
+        self.assertEqual(before, after)
+        self.assertIs(result.observations.evidence_outcome, EvidenceOutcome.MATCH)
+        self.assertTrue(result.observations.stream(0).grid_tests[0].examples)
 
     # --- Presentation cadence and timestamp grids (issue #35, PO-3), criteria 2 and 7 ---
 
