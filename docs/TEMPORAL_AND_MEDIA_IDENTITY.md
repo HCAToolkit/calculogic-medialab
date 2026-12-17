@@ -101,11 +101,110 @@ Each `TimeRange` and each time point carries its domain key. Comparing or adding
   - (b) normalized so that the earliest presented sample of the asset is 0;
   - (c) a separate origin per stream.
 - Edit plan v1 avoids the question because eligibility requires every used stream to report a zero start (1.3 records what that does not establish).
-- Whatever is chosen, raw timestamps and time bases are preserved, and any normalization is an explicit origin mapping, never rewritten values. The choice itself stays open (U2) until S6 provides evidence about demuxed timestamps, edit lists, non-zero and negative starts and per-stream offsets.
-  - S6 evidence (issue #27) is recorded in [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md). It informs U2 and does not resolve it.
+- Whatever is chosen, raw timestamps and time bases are preserved, and any normalization is an explicit origin mapping, never rewritten values. The choice stayed open (U2) until S6 provided evidence about demuxed timestamps, edit lists, non-zero and negative starts and per-stream offsets.
+  - S6 evidence (issue #27, slice A) is recorded in [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md).
+  - The owner decided U2 on that evidence in slice B1 (issue #39): an anchor-stream origin, recorded in 3.3.1. Candidates (a)–(c) are rejected there with their reasons.
 - A time base need not divide a frame evenly:
   - At 30 fps with time base `1/15360`, one frame is exactly 512 ticks.
   - At 30000/1001 fps, an ideal frame is 64064/125 ticks in that time base, which is not an integer. A muxer may then choose another time base, or quantize each timestamp to whole ticks. Neither can be assumed; the observed timestamps decide.
+
+### 3.3.1 Adopted source time origin (U2; slice B1, issue #39)
+
+**Status: owner decision, target design, not implemented.** The derivation is slice B2, separately authorized. Nothing in this subsection changes current behavior, edit plan v1 or any observation contract. Evidence references are to [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md) sections.
+
+**Evidence that decided it:**
+- The video first presented pts is 0 in R1, R1a and R2 on FFprobe 9.1 (13.3).
+- The signed offset Δ (first decoded audio presentation minus first decoded video presentation) depends on the file **and** on the FFprobe version (5.4, 12.4, 13.3):
+
+| Δ in ms | F1 | F2 | F3 | F4 | F5 | F6 | R1, R2 | R1a |
+|---|---|---|---|---|---|---|---|---|
+| FFprobe 6.1.1, 7.1.1 | −21 | 0 | −21 | +250 | no audio | −21 | not observed | not observed |
+| FFprobe 9.1 | 0 | 0 | 0 | +250 | no audio | −21 | +21 | 0 |
+
+- R1a exposes its AAC start differently from R1 and R2 on the same FFprobe version (packet pts −21 against 0, `start_time` 0 against 21/1000), although the owner reports the same OBS settings for all three (13.3).
+- F3 stores a container start of 3/2 s and F6 has an MP4 edit list (5.4).
+- G8 (raw H.264, no container) completes a decoded pass with every pts `N/A` (12.5).
+
+**Options considered:**
+
+| Option | Zero is | Why rejected or adopted |
+|---|---|---|
+| (a) Container as stored | The stored timeline zero | Rejected: needs a native reader per container, changes after a remux (F6), not observable through FFprobe alone |
+| (b) Earliest presented sample | The earliest decoded presentation of any used stream | Rejected: moves with how AAC priming is exposed, by file and FFprobe version (F1 on 6.1.1 against R1 on 9.1) |
+| (c) Per stream | Each stream's own first presentation | Rejected: loses inter-stream alignment |
+| **(v) Anchor stream** | The first decoded presented pts of the anchor video stream | **Adopted (B-D1).** Keeps whatever Δ the observations give. It does not make Δ equal across FFprobe versions, and nothing claims it does |
+
+**Invariants:**
+1. Signed offsets are preserved. Δ may be negative, zero or positive, and may differ by FFprobe version. Nothing clamps, drops or re-zeros an offset.
+2. A terminal position is not a duration (3.3.2).
+3. Evidence qualifications carry through. Tiers, qualifications, the observing tool version and the source observation's evidence outcome carry into every derived value and are never upgraded. `match` means only that size and modification time agreed before and after the passes; it does not imply identical content, and nothing derived claims otherwise (U4 and U5 unchanged).
+4. Existing edit plans keep their meaning (B-D5 below).
+
+**Mapping (B-D1).** For a stream *s* with presented position *p_s* in time base *b_s*, and an anchor *a* with first decoded presented pts *p_a* in time base *b_a*:
+
+    t_source = p_s · b_s − p_a · b_a
+
+- All arithmetic is exact rational arithmetic, with no rounding at any step. Origin inputs are integer pts. *p_s* may be a rational tick count, because inferred terminal positions can be fractional ticks (R1's audio terminal is 47296/3 at 1/1000). The result keeps the input's form (`RationalTicks` where the input was).
+- A stream's signed offset is Δ_s = (first decoded presented pts of *s*) · b_s − p_a · b_a.
+- Each derived value names both inputs, by operation-local stream reference and quantity, and carries both inputs' tier, qualification and coordinate system. A value derived from an inferred input is inferred.
+- Raw pts and time bases are never rewritten. The mapping is a recorded relation, not a transformation of observations.
+
+**Candidate and selected anchors (B-D2):**
+- A **candidate anchor** is a stream of the same observation operation whose reported `codec_type` is `video`. Inclusion, completeness and pts usability are checked afterwards as outcomes; they do not choose among candidates.
+- **One candidate:** it is the anchor. This is a structural count, not a stream role (U8).
+- **Several candidates:** the anchor must be selected explicitly; otherwise `ambiguous_anchor`.
+- An **explicit selection** is an operation-local stream reference. It must belong to the same observation operation and name a video stream; otherwise `invalid_anchor_selection`. It is not a persistent stream identity, is not stored as one, and resolves neither U8 nor U4.
+- **Recorded limit:** the observations carry no `disposition`, so an attached picture (cover art) cannot be told apart from video. The renderer excludes attached pictures by disposition (`rendering.py`), but the derivation cannot rely on information the observations lack. A source whose only video stream is an attached picture would get that picture as its anchor; a video stream plus cover art gives `ambiguous_anchor`, which is safe. Observing `disposition` is a provider change outside B, to be proposed separately if C needs it.
+
+**Which first presentation counts (B-D3):**
+- Zero is the anchor's first decoded presented pts, measured.
+- The reported `start_time` and the first packet pts are kept as evidence and never define zero (R1a).
+- An unavailable input gives the matching outcome below, never a fallback to a reported value.
+
+**Outcomes.** Each derivation returns a value or a named indeterminate outcome with its reason. It never silently falls back to a reported value.
+
+| Outcome | Scope | When |
+|---|---|---|
+| `no_candidate_anchor` | Origin | No video stream in the observation operation (for example an audio-only Ogg Opus file) |
+| `ambiguous_anchor` | Origin | More than one candidate and no explicit selection |
+| `invalid_anchor_selection` | Origin | The explicit selection is not in this observation operation, or is not a video stream |
+| `anchor_excluded` | Origin | The anchor's decoded pass was not selected, or the stream was excluded from decoding (`decoded_inclusion`) |
+| `anchor_pass_incomplete` | Origin | The decoded pass did not complete, was stopped, or has unattributed records |
+| `anchor_empty` | Origin | The anchor has no decoded frames |
+| `anchor_pts_unavailable` | Origin | The anchor has frames but no usable first presented pts (G8) |
+| `time_base_unusable` | Origin or stream | The anchor's or the stream's time base is missing or not a positive rational |
+| `stream_unavailable` | Stream | One mapped stream is empty, excluded, or has no usable first presented pts. The origin itself may still be determinate |
+| `first_unavailable` | Stream extent | The stream's first presentation is unavailable (3.3.2) |
+| `terminal_unavailable` | Stream extent | The stream's terminal presentation is unavailable, for example when every input to `max_presented_end` lacks a duration or sample count (3.3.2) |
+
+**Relation to edit plan v1 (B-D5):**
+- The v1 plan contract and `source_ms` are not modified or reinterpreted (section 6).
+- **Numerical coincidence:** when every used stream passes v1 bootstrap eligibility and the anchor's first decoded presentation is 0, a v1 `source_ms` value and the adopted source coordinate have the same number.
+- That coincidence is not an **established temporal relationship**. It does not prove that a v1 plan and the derived coordinate refer to the same presentation, because v1 eligibility checks only the reported `start_time` (1.3). No mapping between them is assumed.
+- Plan intent (what a plan asks for) and render realization (what a render produced) stay distinct. Slice C owns realization: leading silence, gaps and timestamp resets.
+
+### 3.3.2 Presentation extent and the duration fallback (slice B1, issue #39)
+
+**Status: owner decision (B-D4, with B-C1), target design, not implemented.**
+
+No stream `duration` is reported in any OBS Matroska recording observed. The video `DURATION` tag and the format duration equal the inferred video terminal position; the audio tag exceeds the audio terminal position by 62/3 ms in R1, R1a and R2 (13.3). Terminal positions also differ between FFprobe versions (F6 video 32341 against 32336 at 1/16000; F6 AAC 97272 against 97256 at 1/48000; 12.4).
+
+Per stream, in source coordinates (3.3.1):
+
+| Term | Meaning | Tier |
+|---|---|---|
+| First presentation | The first decoded presented pts encountered. Not necessarily the minimum when presentation order is disrupted; the minimum is a separate observation (`min_presented_pts`) kept beside it | Measured |
+| Terminal presentation | `max_presented_end`, with its method (`max_pts_plus_duration` or `max_pts_plus_samples`) and inputs | Inferred |
+| Observed first-to-terminal span | Terminal presentation minus first presentation. Example: first presented at 21 ms, terminal at 1021 ms, span 1000 ms. It is **not** the stream's complete bounds | Inferred |
+| Observed continuity and cadence | Continuity counts and breaks; cadence and grid evidence. They describe what was observed and tested and do not establish continuous coverage across the span | Measured, with qualification |
+
+**Rules:**
+- **Independent ends (B-C1).** First and terminal presentation are each a value or their own outcome (`first_unavailable`, `terminal_unavailable`). The span is available only when both ends are; otherwise it carries the outcome of the missing end. A known end is never discarded because the other is unknown.
+- **Duration fallback.** Where no stream `duration` is reported, the terminal presentation is the extent candidate. It is labeled inferred, with its method, inputs and the observing tool version, and is never called a duration. A reported `duration`, where present, is kept beside it, and a disagreement is surfaced.
+- **Tags.** `DURATION` tags are evidence only.
+- **Tool version.** Extents carry the observing tool version as provenance; equality across versions is not assumed.
+- **Coverage.** Coverage is never inferred from a terminal position or from counts. An inferred terminal position establishes neither coverage nor render eligibility.
+- **Combining streams.** No policy here combines several streams' bounds into source bounds. That policy belongs to slice C, which knows which streams a render uses.
 
 ### 3.4 Frame rates and frame references
 
@@ -394,7 +493,7 @@ The owner approved the reviewer's recommendations from the PR #12 review, as doc
 | ID | Decision | Reviewer recommendation |
 |---|---|---|
 | U1 | How exact rationals are serialized | Defer the wire format until the first new schema needs it |
-| U2 | Source time origin convention | Keep open; preserve raw timestamps and explicit origin mappings; let S6 supply evidence (S6 evidence, not a resolution: [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md), issue #27) |
+| U2 | Source time origin convention | Keep open; preserve raw timestamps and explicit origin mappings; let S6 supply evidence (S6 evidence: [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md), issue #27). **Decided by the owner in slice B1 (issue #39):** anchor-stream origin with explicit outcomes (3.3.1); not implemented (B2) |
 | U3 | Default range-to-frame policy | Exact-or-fail by default; explicit, consumer-owned quantization when needed |
 | U4 | Asset and revision identifier scheme | Defer implementation; establish the semantics now (5.1) |
 | U5 | When stronger revision evidence is required | Evidence appropriate to each operation; measure hashing cost later |
@@ -415,4 +514,4 @@ Each needs its own issue, review and owner approval. The order follows the revie
 4. **S5c — shared identity for transcripts (O3; issue #20).** Revision identity and evidence values and a transcript version that records them, without being forced to introduce a persistent registry or identifier scheme that no binding requires. Reads v1 without fabricating provenance.
 5. **S5d — read-only v1 projection (issue #24).** A source → edited mapping derived from a v1 plan; projecting transcript segments onto the edited timeline, with explicit unmapped results and the binding limits stated. Needs no new identity storage.
 
-**Separately scoped:** S6 (OBS/MKV investigation) can proceed independently and supplies evidence for U2. Later work: a plan version with exact times, session placement, frame timestamp tables, render realization records, and published-trim records.
+**Separately scoped:** S6 (OBS/MKV investigation) can proceed independently and supplies evidence for U2. Slice B1 (issue #39) records the owner's U2 decision and the extent vocabulary (3.3.1, 3.3.2); B2 implements the derivation and C owns render eligibility and realization, each separately authorized. Later work: a plan version with exact times, session placement, frame timestamp tables, render realization records, and published-trim records.
