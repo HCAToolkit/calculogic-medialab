@@ -5,7 +5,7 @@
   - Approving a contract does not implement it.
   - Approving a recommendation to defer a decision does not resolve that decision. Deferred decisions remain unresolved (section 8).
   - The approval does not finalize serialization, storage mechanisms, identifier schemes or implementation details.
-- **Implementation.** Only what a reviewed slice implemented is current behavior: U11 (issue #14), S5a (#16), S5b (#18), S5c (#20) and S5d (#24). That behavior is recorded in `ARCHITECTURE.md` under current implementation reality. Everything else here is approved design that is not implemented.
+- **Implementation.** Only what a reviewed slice implemented is current behavior: U11 (issue #14), S5a (#16), S5b (#18), S5c (#20), S5d (#24) and slice B2 (#42, the source time derivation of 3.3.1 and 3.3.2). That behavior is recorded in `ARCHITECTURE.md` under current implementation reality. Everything else here is approved design that is not implemented.
 - **Baseline.** Section 1 is the implementation inventory at base commit `933ca81` and stays that historical baseline; it is not updated as slices land. This document itself changes no runtime behavior, edit plan or transcript. A contract here is not a commitment to any module, schema or storage mechanism.
 - **Pending qualification.** The nonblocking §4.5 qualification recorded on issue #11 is still to be applied before session work: camera C overlaps A only over their actual shared interval, and multi-source reverse lookups aggregate explicitly keyed placements, each pairwise mapping keeping its own domain keys.
 
@@ -110,7 +110,7 @@ Each `TimeRange` and each time point carries its domain key. Comparing or adding
 
 ### 3.3.1 Adopted source time origin (U2; slice B1, issue #39)
 
-**Status: owner decision, target design, not implemented.** The derivation is slice B2 (issue #42), being implemented; it is not current behavior until that slice merges. Nothing in this subsection changes current behavior, edit plan v1 or any observation contract. Evidence references are to [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md) sections.
+**Status: owner decision, implemented by slice B2 (issue #42)** as `source_time.py`; `ARCHITECTURE.md` records the implementation under current implementation reality. Nothing in this subsection changes edit plan v1 or any observation contract. Evidence references are to [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md) sections.
 
 **Evidence that decided it:**
 - The video first presented pts is 0 in R1, R1a and R2 on FFprobe 9.1 (13.3).
@@ -192,7 +192,7 @@ Each `TimeRange` and each time point carries its domain key. Comparing or adding
 
 ### 3.3.2 Presentation extent and the duration fallback (slice B1, issue #39)
 
-**Status: owner decision (B-D4, with B-C1), target design, not implemented.**
+**Status: owner decision (B-D4, with B-C1, B2-D7), implemented by slice B2 (issue #42).**
 
 No stream `duration` is reported in any OBS Matroska recording observed. The video `DURATION` tag and the format duration equal the inferred video terminal position; the audio tag exceeds the audio terminal position by 62/3 ms in R1, R1a and R2 (13.3). Terminal positions also differ between FFprobe versions (F6 video 32341 against 32336 at 1/16000; F6 AAC 97272 against 97256 at 1/48000; 12.4).
 
@@ -505,7 +505,7 @@ The owner approved the reviewer's recommendations from the PR #12 review, as doc
 | ID | Decision | Reviewer recommendation |
 |---|---|---|
 | U1 | How exact rationals are serialized | Defer the wire format until the first new schema needs it |
-| U2 | Source time origin convention | Keep open; preserve raw timestamps and explicit origin mappings; let S6 supply evidence (S6 evidence: [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md), issue #27). **Decided by the owner in slice B1 (issue #39):** anchor-stream origin with explicit outcomes (3.3.1); not implemented (B2) |
+| U2 | Source time origin convention | Keep open; preserve raw timestamps and explicit origin mappings; let S6 supply evidence (S6 evidence: [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md), issue #27). **Decided by the owner in slice B1 (issue #39):** anchor-stream origin with explicit outcomes (3.3.1); implemented by slice B2 (issue #42) |
 | U3 | Default range-to-frame policy | Exact-or-fail by default; explicit, consumer-owned quantization when needed |
 | U4 | Asset and revision identifier scheme | Defer implementation; establish the semantics now (5.1) |
 | U5 | When stronger revision evidence is required | Evidence appropriate to each operation; measure hashing cost later |
