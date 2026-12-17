@@ -10,6 +10,7 @@
 - **Probe revision 3.** The review of revision 2 (commit `5919740`) found two more method defects: the window budget was per stream instead of per recording, and native comparisons did not account for failed or incomplete passes. Section 7.2 lists them and their corrections. F1–F6 were probed again; every measured value was unchanged. R1 was collected with revision 2 and stays valid (section 7.2).
 - **Revision 4 and review corrections.** The review of the PR at `553743d` found that the alignment summary lost the sign of the audio–video offset, that F2 and F5 were missing from the candidate table, that the follow-ups had no bounded scope, that R1's collection was credited to the wrong command, and that window excerpts did not say when the capture had lost records. Section 7.3 lists the corrections. F1–F6 were probed again with revision 4: no measured value and no shown record changed.
 
+- **Real OBS recordings through Media Lab (section 13).** Added by slice A ([#37](https://github.com/HCAToolkit/calculogic-medialab/issues/37)): R1 again, a second short recording (R1a) and a 29-minute recording (R2), observed with `media.observe_stream_timing` on the owner's computer. The procedure is in Appendix D.
 - **Cross-version provider observations (section 12).** Added by the provider-observation slices PO-1 ([#29](https://github.com/HCAToolkit/calculogic-medialab/issues/29)) PO-2 ([#33](https://github.com/HCAToolkit/calculogic-medialab/issues/33)) and PO-3 ([#35](https://github.com/HCAToolkit/calculogic-medialab/issues/35)), not by S6. They record what changed in Media Lab's observations when only the FFprobe version changed.
 
 Sections 2–6 were measured on FFmpeg's own muxers. They describe FFmpeg 6.1.1 behavior on synthetic input, not OBS behavior. OBS evidence is in section 9 (R1), measured on the owner's computer with a different ffprobe version (9.1).
@@ -577,6 +578,8 @@ Recommendations are labeled as such. None is a decision, and every deferred deci
 
 ## 11. Open questions and unknowns
 
+Section 13 (slice A) adds evidence on the first, fourth and fifth items below; its limits are in section 13.8.
+
 - Long-session behavior of OBS recordings: whether grid exceptions recur during recording or only at its end (R2, optional).
 - Native timing of OBS recordings, including whether OBS stores a Matroska codec delay (R1 had no native reader).
 - The OBS video encoder, rate-control mode and keyframe interval used for R1 (not provided).
@@ -889,6 +892,157 @@ The re-review found that the PO3-I1 shape check still read `codec_type` and the 
 - Synthetic fixtures only, not OBS recordings.
 - One build per FFprobe version, on Linux.
 - R1 (section 9) was probed only with FFprobe 9.1, on the owner's computer, and is not part of these runs.
+- Observations, not decisions.
+
+## 13. Real OBS recordings through Media Lab's own observations (slice A)
+
+This section records `media.observe_stream_timing(decode=all)` at commit `6cc8198` on three OBS recordings, run on the owner's computer. It was added by slice A ([#37](https://github.com/HCAToolkit/calculogic-medialab/issues/37)). Like the rest of this document it decides nothing. Recommendations in section 13.7 are labeled as input.
+
+**Wording rule.** Four things are qualified separately: *placement* (where frames lie relative to the grid), *sequence* (how consecutive frames advance through grid points), *extent* (first and terminal positions, which are measured or inferred as stated) and *causes*, which this section does not establish.
+
+### 13.1 Provenance and scope
+
+| Item | Value |
+|---|---|
+| Procedure | The reviewed block of Appendix D, report script SHA-256 `fe2c8a505dcbe58b9ed88f45f8f7f006b918becc8afd051fb4a965fd010dc7b2`, Media Lab source from `git archive` of commit `6cc8198fb6610a203c53fffa19bb0be4f97b656e` |
+| Environment | Windows 11, Python 3.13.13, FFprobe 9.1 (the same build for every run; no second build was run) |
+| Report | `report_revision` 1, decode selection `all` |
+| Elapsed | R1 1.1 s, R1a 1.4 s, R2 135.3 s |
+
+| Label | Recording | Length (format `duration`) |
+|---|---|---|
+| R1 | The recording of section 9, located again by the owner by its length and video packet count | 15817/1000 s |
+| R1a | A different short OBS recording, run first by mistake as R1 and kept as additional evidence because its audio timestamps differ. Its report's `label` field reads `R1`; the owner renamed the report file afterwards, and the report is otherwise unchanged | 331/20 s (16.55 s) |
+| R2 | A normal OBS recording of the owner's usual kind | 879917/500 s (29 min 19.834 s) |
+
+**OBS context (owner-supplied).** The owner states that the OBS settings were the same for all three recordings. This is recorded as context, not as evidence about the cause of any difference below. The OBS version, encoder settings, whether any recording was paused and resumed, and OBS's lag counts were not supplied and are unknown.
+
+**Privacy.** The reports were not committed; their values are transcribed here. The block's name scan warned for none of the reports (owner). The independent reviewer inspected every key and text value of the three raw reports and found no identifying text. Every text value is one of `ffprobe`, `9.1`, `Windows 11`, `matroska,webm`, `h264`, `aac`, an enumeration value or a `DURATION` tag.
+
+Every recording has the same layout: stream 0 is H.264 video and streams 1–3 are AAC, 48000 Hz, 2 channels, all with time base 1/1000, in Matroska (`matroska,webm`). The three audio streams of each recording gave identical values in every field, so the tables give them once.
+
+### 13.2 Completion and coverage
+
+| | R1 | R1a | R2 |
+|---|---|---|---|
+| Passes (metadata, packets, decoded) | each attempted, started, exit 0, no stderr lines, not stopped, structurally complete | same | same |
+| Packet records encountered, attributed | 3163, 3163 | 3309, 3309 | 353059, 353059 |
+| Decoded records encountered, attributed | 3160, 3160 | 3306, 3306 | 353056, 353056 |
+| Malformed, without or with malformed stream index, unassigned, not included, discarded | 0 | 0 | 0 |
+| Evidence outcome | `match` | `match` | `match` |
+
+`match` means the file's size and modification time agreed before and after the passes; it does not prove the content was unchanged.
+
+### 13.3 Extent per stream
+
+Ticks are 1/1000 s. Measured values are exact; terminal positions are inferred, with the method shown.
+
+**Video (stream 0)**
+
+| | R1 | R1a | R2 |
+|---|---|---|---|
+| Reported `start_time`; `r_frame_rate`, `avg_frame_rate` | 0; 60, 60 | 0; 60, 60 | 0; 60, 60 |
+| Reported stream `duration`, `duration_ts`, `nb_frames` | not reported | not reported | not reported |
+| Reported `DURATION` tag | 00:00:15.817000000 | 00:00:16.550000000 | 00:29:19.834000000 |
+| Packets; decoded frames | 946; 946 | 990; 990 | 105589; 105589 |
+| Packet pts: first encountered, last encountered, maximum | 0, 15800, 15800 | 0, 16533, 16533 | 0, **1759767**, **1759817** |
+| Packets without dts | 2 | 2 | 2 |
+| Presented pts: first, last | 0, 15800 | 0, 16533 | 0, 1759817 |
+| Terminal position (`max_pts_plus_duration`) | 15817 (15800 + 17) | 16550 (16533 + 17) | 1759834 (1759817 + 17) |
+
+In R2 the last *encountered* video packet pts (1759767) and the *maximum* video packet pts (1759817) differ by 50 ms. They are separate observations. In the order packets were encountered, video pts did not increase at 51238 of 105588 tested pairs (R1: 456 of 945; R1a: 486 of 989), while decoded presented pts never failed to increase (section 13.4).
+
+**Audio (streams 1–3, each)**
+
+| | R1 | R1a | R2 |
+|---|---|---|---|
+| Reported `start_pts`, `start_time` | 21, 21/1000 | 0, 0 | 21, 21/1000 |
+| Reported `initial_padding` | 1024 | 1024 | 1024 |
+| Reported `DURATION` tag | 00:00:15.786000000 | 00:00:16.490000000 | 00:29:19.807000000 |
+| Packets; decoded frames | 739; 738 | 773; 772 | 82490; 82489 |
+| Packet pts: first, last | 0, 15744 | −21, 16448 | 0, 1759765 |
+| Packets without duration | 1 | 0 | 1 |
+| Skip-samples packets (example pts, value) | 1 (0, 1024) | 1 (−21, 1024) | 1 (0, 1024) |
+| Discard-padding packets (example value) | 1 (0) | 1 (0) | 1 (0) |
+| Presented pts: first, last | 21, 15744 | 0, 16448 | 21, 1759765 |
+| Decoded samples | 755712 | 790528 | 84468736 |
+| Terminal position (`max_pts_plus_samples`) | 47296/3 ≈ 15765.33 | 49408/3 ≈ 16469.33 | 5279359/3 ≈ 1759786.33 |
+| Continuity: boundaries tested, untested, breaks | 737, 0, 0 | 771, 0, 0 | 82488, 0, 0 |
+
+In each recording, each audio stream has one more packet than decoded frames, and its first packet carries skip-samples of 1024. That is consistent with the first packet's samples being discarded whole; the reports do not establish it as the cause.
+
+**Relations between streams and tags** (observations; causes not established):
+
+| | R1 | R1a | R2 |
+|---|---|---|---|
+| Audio first presented pts minus video first presented pts | +21 | 0 | +21 |
+| Video terminal minus audio terminal | 155/3 ≈ 51.67 | 242/3 ≈ 80.67 | 143/3 ≈ 47.67 |
+| Video `DURATION` tag against video terminal | equal | equal | equal |
+| Audio `DURATION` tag against audio terminal | +62/3 | +62/3 | +62/3 |
+| Format `duration` against video terminal | equal | equal | equal |
+
+The audio `DURATION` tag equals the last audio packet pts plus 42 ms in all three. R1a exposes the AAC start differently from R1 and R2, at the packet level (first packet pts −21 against 0) and in the reported `start_time` (0 against 21/1000), and its decoded audio starts with the video rather than 21 ms after it. The owner reports the same OBS settings for all three; why they differ is not established.
+
+### 13.4 Video cadence
+
+| | R1 | R1a | R2 |
+|---|---|---|---|
+| Steps: tested, untested, non-increasing, outside the table | 945, 0, 0, 0 | 989, 0, 0, 0 | 105588, 0, 0, 0 |
+| Step table (ticks: steps) | 16: 315, 17: 629, 67: 1 | 16: 329, 17: 659, 66: 1 | 16: 35196, 17: 70391, 34: 1 |
+| Common timestamp spacing; distinct offsets | 1; 2 | 1; 2 | 1; 2 |
+| Grid test | one: sources `r_frame_rate` and `avg_frame_rate` (60/1), anchor `first_presented_pts`, period 50/3 ticks | same | same |
+| Placement; maximum residual | `within_one_tick`; 1/3 | `within_one_tick`; 1/3 | `within_one_tick`; 1/3 |
+| Frames exact, within one tick, off-point | 316, 630, 0 | 330, 660, 0 | 35196, 70393, 0 |
+| Sequence | `skipped_points` | `skipped_points` | `skipped_points` |
+| Steps regular, skip, repeated-point, backward; skipped points | 944, 1, 0, 0; 3 | 988, 1, 0, 0; 3 | 105587, 1, 0, 0; 1 |
+| Evidence limits | none | none | none |
+| Skip example: record ordinal, pts, point, residual, skipped points | 3159, 15800, 948, 0, 3 | 3305, 16533, 992, −1/3, 3 | 353055, 1759817, 105589, 1/3, 1 |
+| Every observed departure retained as an example | yes, for every kind | yes | yes |
+
+**Placement.** Every frame of every recording, the final frames included, is within one tick of its grid point.
+
+**Sequence.** In each recording the only departure is the step into the final frame, which skips grid points: from point 944 to 948 in R1 (a 67-tick step), 988 to 992 in R1a (66 ticks) and 105587 to 105589 in R2 (34 ticks). Section 9.4 described R1's last frame as 50 ms late against its index; this is the same step.
+
+**Prefix conclusions** (rules of the slice A specification, section 5). For each recording every condition holds: all passes complete, decoded attribution complete, evidence outcome `match`, at least one tested step, no untested step, no frame skipped for a missing or malformed timestamp, determinate placement and sequence, no evidence limits, and every departure kind fully enumerated. Each therefore has a **candidate uninterrupted prefix** ending before its departure frame: frames 0–944 (R1), 0–988 (R1a) and 0–105587 (R2). Within each prefix a frame's index equals its grid point. The departure frame is not part of the prefix. "Candidate" means the observations support it; it is not a renderer rule.
+
+### 13.5 R1 consistency with section 9
+
+Same file (located again by the owner), same FFprobe version (9.1). Section 9 used the S6 probe; this section uses Media Lab's API.
+
+| Quantity | Section 9 | Section 13 | |
+|---|---|---|---|
+| Video packets, decoded frames | 946, 946 | 946, 946 | equal |
+| Video first presented pts, terminal position | 0, 15817 (15800 + 17) | 0, 15817 (`max_pts_plus_duration`) | equal |
+| Step table | 16: 315, 17: 629, 67: 1 | same; 945 tested, 0 untested | equal |
+| Grid frames (section 9.4 by index: 315 at 0, 630 in (0, 1/2], 1 at 50 ticks) | 316 exact, 630 within one tick, 0 off-point | same | consistent: the last frame is exactly on point 948 |
+| Audio (each): packets, decoded frames, first presented, terminal, samples, breaks | 739, 738, 21, 47296/3, 755712, 0 | same; 737 boundaries tested | equal |
+| Reported: `start_time` video, audio; stream `duration`; `DURATION` tags; `initial_padding` | 0, 21/1000; absent; 15.817 and 15.786; 1024 | same | equal |
+
+Agreement with section 9 is consistency, not proof of identity; the owner identified the file.
+
+### 13.6 Second-build runs
+
+None. Every run used FFprobe 9.1, so no cross-version comparison is made here.
+
+### 13.7 Decision inputs for slices B and C (input only)
+
+Nothing here is a decision. Every deferred decision stays with the owner.
+
+| Question | Evidence | Status |
+|---|---|---|
+| B: source origin (U2) | Video first presented pts is 0 in all three. Audio starts +21 ms after video in R1 and R2 and with video in R1a, under the same OBS settings by the owner's account. The packet-level start and reported `start_time` differ in the same way. | Enough evidence that a convention defined on demuxer-exposed or reported starts would yield different offsets for recordings made with the same settings; decoded presentation gave a measured signed offset for every recording. The cause of the R1a difference needs research only if B's rule would depend on it. |
+| B: extent and duration fallback | Terminal positions are inferred. The video `DURATION` tag and the format duration equal the video terminal position in all three; the audio tag exceeds the audio terminal position by 62/3 ms in all three. Audio ends 47.67–80.67 ms before video. | Enough evidence to keep terminal positions as inferred with their method, and not to read the audio `DURATION` tag as an audio extent. Why the audio tag differs is not established. |
+| B: coverage | No audio continuity break and no untested boundary; no untested video step. | Observed continuity only; an inferred terminal position is not itself evidence of coverage. |
+| C: frame selection | Each recording has a candidate uninterrupted prefix to its final frame; the only departure is the final step (3, 3 and 1 skipped points). | For ranges ending before the final frame, frame ordinals and grid points agree in these recordings. Ranges that include the final frame need the departure handled. Targeted range evidence does not appear necessary for R2 under the section 5 rules, because its only departure is located. |
+| C: rates | 60/1 in all three. | 100 ms boundaries are whole frames (6) at this rate. |
+| C: realization | Audio starts +21 ms after video in R1 and R2. The renderer resets each stream's timestamps independently. | C must examine how a nonzero signed offset is realized; this evidence gives its size for these recordings. |
+
+### 13.8 Limits
+
+- One computer, one FFprobe build (9.1), and one OBS configuration by the owner's account; OBS version and settings, pause or resume, and lag counts unknown.
+- Three recordings, one of them long. A final-step skip appeared in all three; that is an observation, not a rule.
+- No OBS remux (R3) and no second FFprobe build.
+- Causes of the final-step departures, of the differing audio starts and of the audio `DURATION` tag offset are not established.
 - Observations, not decisions.
 
 ## Appendix A: the probe (`s6probe.py`)
@@ -1766,4 +1920,384 @@ checks = {
 for name, ok in checks.items():
     print('PASS' if ok else 'FAIL', name)
 sys.exit(0 if all(checks.values()) else 1)
+```
+
+## Appendix D: the slice A procedure
+
+The PowerShell block used for section 13, as reviewed for [#37](https://github.com/HCAToolkit/calculogic-medialab/issues/37). It embeds the report script, normalizes its line endings to LF with one final newline, and runs nothing unless the script's SHA-256 is `fe2c8a505dcbe58b9ed88f45f8f7f006b918becc8afd051fb4a965fd010dc7b2`. It writes only under the ignored `work\slice-a\` folder; the recording is only read. Run it from the root of a Media Lab checkout with Python 3.10 or later, `git` and `ffprobe` on the `PATH`.
+
+```powershell
+& {
+  $ErrorActionPreference = 'Stop'
+  $Commit = '6cc8198fb6610a203c53fffa19bb0be4f97b656e'
+  $ReportSha256 = 'fe2c8a505dcbe58b9ed88f45f8f7f006b918becc8afd051fb4a965fd010dc7b2'
+  if (-not (Test-Path 'calculogic_medialab') -or -not (Test-Path '.gitignore')) { throw 'Run this from the root of the Media Lab checkout.' }
+  foreach ($Tool in 'git', 'python', 'ffprobe') { if (-not (Get-Command $Tool -ErrorAction SilentlyContinue)) { throw "$Tool was not found on the PATH." } }
+  git fetch --quiet origin
+  if ($LASTEXITCODE) { throw 'git fetch failed.' }
+  git cat-file -e "$Commit^{commit}"
+  if ($LASTEXITCODE) { throw 'The pinned commit is not available.' }
+  $Dir = Join-Path (Join-Path (Get-Location) 'work') 'slice-a'
+  New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+  $Report = @'
+"""Slice A research report: Media Lab's own observations of one local recording.
+
+Not a Media Lab format and not a supported serialization: a review artifact with a fixed allowlist.
+Usage: python -I slice_a_report.py <source zip> <commit> <label> <recording> <output>
+
+<source zip> is `git archive --format=zip <commit> calculogic_medialab`; its comment must be <commit> (provenance
+against a mix-up, not authentication). The recording is only read, through media.observe_stream_timing(decode=all)
+of that source. Only explicitly selected fields are written, each converted by type; any other value stops the
+report. <output> must not exist; it is created exclusively and removed again if writing it fails.
+One boundary covers the whole run: every failure prints a fixed message with at most an exception type name,
+never an exception message, a path or a traceback. The procedure's name scan is a secondary check.
+"""
+import importlib
+import json
+import os
+import platform
+import re
+import sys
+import time
+import zipfile
+from enum import Enum
+from fractions import Fraction
+from pathlib import Path
+
+REPORT_REVISION = 1
+TEXT = re.compile(r'[A-Za-z0-9 _.:,+/=-]{1,64}')  # an extra lexical restriction on already validated text
+NOTHING = 'Nothing was written.'
+mo = None  # calculogic_medialab.media_observations of the pinned source, set by load()
+created = None  # the output path while this run owns an incomplete report it created exclusively
+completed = False  # True once the report is fully written and closed
+
+
+class Stop(Exception):
+    """A fixed message for the user; never built from an exception's message."""
+
+    def __init__(self, message, code, after=NOTHING):
+        super().__init__(message)
+        self.message, self.code, self.after = message, code, after
+
+
+class Withheld(Exception):
+    """A value outside the allowlist: the report is not written. Carries a type name only."""
+
+
+def load(source, commit):
+    """Import Media Lab from the pinned zip only; return its media module."""
+    global mo
+    try:
+        with zipfile.ZipFile(source) as archive:
+            pinned = archive.comment.decode('ascii', 'replace')
+    except (OSError, zipfile.BadZipFile, ValueError):
+        raise Stop('the source zip could not be read.', 2)
+    if pinned != commit:
+        raise Stop('the source zip was not made from the pinned commit.', 2)
+    sys.path.insert(0, str(source))
+    try:
+        media = importlib.import_module('calculogic_medialab.media')
+        mo = importlib.import_module('calculogic_medialab.media_observations')
+        importlib.import_module('calculogic_medialab.presentation_cadence')
+    except Exception as error:
+        raise Stop('the pinned source could not be imported (' + type(error).__name__ + ').', 2)
+    if source not in Path(media.__file__).resolve().parents:
+        raise Stop('the pinned source was not the one imported.', 2)
+    return media
+
+
+def text(value):
+    return value if TEXT.fullmatch(value) else '<withheld>'
+
+
+def fraction(value):
+    return str(value.numerator) if value.denominator == 1 else f'{value.numerator}/{value.denominator}'
+
+
+def scalar(value):
+    """The allowlist by type. bool before int: bool is an int subtype."""
+    if value is None or type(value) is bool or type(value) is int:
+        return value
+    if type(value) is Fraction:
+        return fraction(value)
+    if type(value) is mo.TimeBase:
+        return fraction(value.value)
+    if type(value) in (mo.Ticks, mo.RationalTicks, mo.RationalTickLength):
+        return {'ticks': scalar(value.value), 'time_base': scalar(value.time_base)}
+    if type(value) is mo.ProviderText:
+        return text(value.text)
+    if type(value) is str:
+        return text(value)
+    if isinstance(value, Enum) and type(value.value) is str:
+        return value.value
+    if type(value) is mo.Unknown:
+        return observed(value)
+    raise Withheld(type(value).__name__)
+
+
+def qualification(q):
+    return {'records_considered': q.records_considered, 'records_contributing': q.records_contributing,
+            'records_skipped': q.records_skipped,
+            'skip_reasons': {reason.value: count for reason, count in q.skip_reasons}}
+
+
+def record(r):
+    kinds = {mo.ContributingRecord: 'packet', mo.ContributingFrame: 'frame', mo.ContributingAudioFrame: 'audio_frame'}
+    if type(r) not in kinds:
+        return observed(r)
+    out = {'record': kinds[type(r)], 'ordinal': r.ordinal, 'pts': scalar(r.pts)}
+    if type(r) is mo.ContributingAudioFrame:
+        out['nb_samples'] = r.nb_samples
+    else:
+        out['duration'] = scalar(r.duration)
+    return out
+
+
+def observed(v):
+    coordinate = getattr(v, 'coordinate', None)
+    where = {'coordinate': coordinate.system.value} if coordinate is not None else {}
+    if type(v) is mo.Reported:
+        return {'tier': 'reported', 'value': scalar(v.value)}
+    if type(v) is mo.Measured:
+        return {'tier': 'measured', 'value': scalar(v.value), **where, 'qualification': qualification(v.qualification)}
+    if type(v) is mo.Inferred:
+        return {'tier': 'inferred', 'value': scalar(v.value), 'method': v.method.value, **where,
+                'inputs': [record(i) for i in v.inputs], 'qualification': qualification(v.qualification)}
+    if type(v) is mo.Unknown:
+        # missing inputs are (StreamRef, Quantity) pairs of one stream, the enclosing one: labels only
+        return {'tier': 'unknown', 'reason': v.reason.value, **where,
+                'missing_inputs': [quantity.label for _, quantity in v.missing_inputs]}
+    raise Withheld(type(v).__name__)
+
+
+def group(values):
+    return {v.quantity.label: observed(v) for v in values}
+
+
+def execution(e):
+    if e is None:
+        return None
+    return {'attempted': e.attempted, 'started': e.started, 'exit_status': scalar(e.exit_status),
+            'stderr_line_count': e.stderr_line_count, 'stopped': e.stopped.value,
+            'structurally_complete_end': e.structurally_complete_end}
+
+
+def coverage(c, names):
+    return None if c is None else {name: scalar(getattr(c, name)) for name in names}
+
+
+def side_data(examples):
+    return [{'ordinal': e.ordinal, 'pts': scalar(e.pts), 'value': e.value} for e in examples]
+
+
+def enumerated(count, retained):
+    """Derived by this report: whether the retained examples are every observed occurrence (they are the first
+    ones). False when the count is not measured. It says nothing about completion, coverage, untested steps or
+    missing timestamps, which limit the evidence separately, and it does not by itself establish a prefix."""
+    known = type(count) is mo.Measured
+    return {'count': observed(count), 'retained_examples': retained,
+            'all_occurrences_retained': known and count.value == retained}
+
+
+def grid(observations, stream, g):
+    from calculogic_medialab.presentation_cadence import assess_grid
+    counts = {mo.GridExampleKind.SKIP: mo.Quantity.GRID_SKIP_STEPS,
+              mo.GridExampleKind.OFF_POINT: mo.Quantity.GRID_OFF_POINT_FRAMES,
+              mo.GridExampleKind.REPEATED_POINT: mo.Quantity.GRID_REPEATED_POINT_STEPS,
+              mo.GridExampleKind.BACKWARD: mo.Quantity.GRID_BACKWARD_STEPS}
+    a = assess_grid(observations, stream.stream.index, g)
+    sequence = a.sequence.value if isinstance(a.sequence, Enum) else [d.value for d in a.sequence]
+    values = {v.quantity: v for v in g.values}
+    return {
+        'sources': [s.value for s in g.sources], 'anchor': g.anchor.value,
+        'assessment': {'placement': a.placement.value, 'sequence': sequence,
+                       'evidence_limits': [x.value for x in a.evidence_limits]},
+        'values': group(g.values),
+        'examples': [{'kind': e.kind.value, 'ordinal': e.ordinal, 'pts': scalar(e.pts), 'point': e.point,
+                      'residual': fraction(e.residual), 'skipped_points': e.skipped_points} for e in g.examples],
+        'example_enumeration': {kind.value: enumerated(values[q], sum(e.kind is kind for e in g.examples))
+                                for kind, q in counts.items()},
+    }
+
+
+def stream_report(observations, s):
+    out = {'index': s.stream.index, 'decoded_inclusion': s.decoded_inclusion.value,
+           'metadata': group(s.metadata), 'packets': group(s.packets),
+           'skip_samples_examples': side_data(s.skip_samples_examples),
+           'discard_padding_examples': side_data(s.discard_padding_examples),
+           'decoded': group(s.decoded)}
+    if mo.Quantity.CONTINUITY_BREAKS in {v.quantity for v in s.decoded}:
+        out['continuity_examples'] = [
+            {'ordinal': e.ordinal, 'pts': scalar(e.pts), 'gap': fraction(e.gap)} for e in s.continuity_examples]
+        out['continuity_enumeration'] = enumerated(s.get(mo.Quantity.CONTINUITY_BREAKS), len(s.continuity_examples))
+    if s.grid_tests:
+        out['cadence'] = group(s.cadence)
+        out['presented_steps'] = [{'step': e.step, 'steps': e.steps} for e in s.presented_steps]
+        out['grid_tests'] = [grid(observations, s, g) for g in s.grid_tests]
+    return out
+
+
+def build(o, label, commit, elapsed):
+    packet_fields = ('records_encountered', 'records_malformed', 'records_without_stream_index',
+                     'records_malformed_stream_index', 'records_unassigned', 'records_attributed',
+                     'incomplete_record_discarded')
+    frame_fields = packet_fields[:5] + ('records_not_included',) + packet_fields[5:] + ('subtitle_sections',
+                                                                                         'ignored_lines')
+    system = platform.system() + (' ' + platform.release() if platform.system() == 'Windows' else '')
+    report = {
+        'report': 'Media Lab slice A research report; not a Media Lab format',
+        'report_revision': REPORT_REVISION, 'label': label, 'repository_commit': commit,
+        'python': platform.python_version(), 'system': text(system),
+        'provider': text(o.provenance.provider), 'tool_version': scalar(o.provenance.tool_version),
+        'decode_selection': o.decode_selection.value, 'elapsed_seconds': round(elapsed, 1),
+        'evidence_outcome': o.evidence_outcome.value,
+        'passes': {'metadata': execution(o.metadata_execution), 'packets': execution(o.packet_execution),
+                   'decoded': execution(o.decoded_execution)},
+        'packet_coverage': coverage(o.packet_coverage, packet_fields),
+        'decoded_coverage': coverage(o.decoded_coverage, frame_fields),
+        'format': group(o.format.values),
+        'streams': [stream_report(o, s) for s in o.streams],
+    }
+    return json.dumps(report, indent=1, ensure_ascii=True) + '\n'
+
+
+def write(output, content):
+    """Create the output exclusively; only a file this run created is ever removed."""
+    global created, completed
+    try:
+        handle = open(output, 'x', encoding='ascii', newline='\n')
+    except Exception as error:  # not created by this run: never removed
+        raise Stop('the report could not be created (' + type(error).__name__ + ').', 3)
+    created = output
+    try:
+        with handle:
+            handle.write(content)
+    except Exception as error:
+        raise Stop('the report could not be written (' + type(error).__name__ + ').', 3)
+    created, completed = None, True
+
+
+def run(argv):
+    if sys.version_info < (3, 10):
+        raise Stop('Python 3.10 or later is required.', 2)
+    if len(argv) != 5:
+        raise Stop('expected <source zip> <commit> <label> <recording> <output>.', 2)
+    source, commit, label, recording, output = argv
+    if not re.fullmatch(r'[0-9a-f]{40}', commit):
+        raise Stop('the commit must be a full 40-character id.', 2)
+    if not re.fullmatch(r'R[1-9][a-z]?', label):
+        raise Stop('the label must look like R1, R2 or R3.', 2)
+    if os.path.lexists(output):
+        raise Stop('the output already exists. Move it away and run again.', 2)
+    media = load(Path(source).resolve(), commit)
+    started = time.monotonic()
+    try:
+        result = media.observe_stream_timing(recording, decode=mo.DecodeSelection.ALL)
+    except Exception as error:
+        raise Stop('observation failed (' + type(error).__name__ + ').', 1)
+    elapsed = time.monotonic() - started
+    try:
+        content = build(result.observations, label, commit, elapsed)
+    except Withheld as error:
+        raise Stop('a value of type ' + str(error) + ' is outside the allowlist.', 3)
+    except Exception as error:
+        raise Stop('the report could not be built (' + type(error).__name__ + ').', 3)
+    write(output, content)
+    print('Slice A report written for ' + label + ' in ' + str(round(elapsed, 1)) + ' s.')
+
+
+def finish(message, code, after):
+    """Remove a report this run created but did not complete; say so if it cannot be removed."""
+    if completed:
+        after = 'The report itself was completed.'
+    elif created is not None:
+        try:
+            os.remove(created)
+            after = 'The incomplete report was removed. ' + NOTHING
+        except OSError:
+            after = 'An incomplete report may remain at the output. Do not share it; delete it.'
+    print('Slice A report: ' + message + ' ' + after, file=sys.stderr)
+    sys.exit(code)
+
+
+if __name__ == '__main__':
+    try:
+        run(sys.argv[1:])
+    except Stop as stop:
+        finish(stop.message, stop.code, stop.after)
+    except KeyboardInterrupt as error:
+        finish('interrupted (' + type(error).__name__ + ').', 1, NOTHING)
+    except Exception as error:  # the type name only: messages and tracebacks can hold paths
+        finish('stopped unexpectedly (' + type(error).__name__ + ').', 1, NOTHING)
+'@
+  $Report = ($Report -replace "`r`n", "`n") + "`n"
+  $Bytes = [Text.Encoding]::ASCII.GetBytes($Report)
+  $Digest = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($Bytes) | ForEach-Object { $_.ToString('x2') })
+  if ($Digest -ne $ReportSha256) { throw "The report script has SHA-256 $Digest, not the reviewed $ReportSha256. Copy the block again. Nothing was run." }
+  $ScriptPath = Join-Path $Dir 'slice_a_report.py'
+  [IO.File]::WriteAllBytes($ScriptPath, $Bytes)
+  $Zip = Join-Path $Dir 'medialab-source.zip'
+  git archive --format=zip -o $Zip $Commit calculogic_medialab
+  if ($LASTEXITCODE) { throw 'git archive failed.' }
+  $Label = (Read-Host 'Label of this recording (R1, R2 or R3)').Trim()
+  if ($Label -notmatch '^R[1-9][a-z]?$') { throw 'The label must look like R1, R2 or R3.' }
+  $Recording = (Read-Host 'Full path of the recording (it is only read)').Trim().Trim('"')
+  if (-not (Test-Path -LiteralPath $Recording -PathType Leaf)) { throw 'No file was found at that path.' }
+  $Builds = @('')
+  $Extra = (Read-Host 'Optional: folder holding another ffprobe build to compare, or Enter to skip').Trim().Trim('"')
+  $Exe = if ($env:OS -eq 'Windows_NT') { 'ffprobe.exe' } else { 'ffprobe' }
+  if ($Extra) {
+    $ExtraExe = Join-Path $Extra $Exe
+    if (-not (Test-Path -LiteralPath $ExtraExe -PathType Leaf)) { throw "No $Exe was found directly in that folder." }
+    try { $ExtraVersion = [string](& $ExtraExe -version 2>$null | Select-Object -First 1) } catch { $ExtraVersion = '' }
+    if ($ExtraVersion -notmatch '^ffprobe version ') { throw "The $Exe in that folder did not run." }
+    $ExtraNumber = if ($ExtraVersion -match '^ffprobe version ([0-9]+(\.[0-9]+){1,3})') { $Matches[1] } else { $null }
+    $Builds += $Extra
+  }
+  $Private = @((Split-Path $Recording -Leaf), [IO.Path]::GetFileNameWithoutExtension($Recording), $env:USERNAME, $env:COMPUTERNAME) +
+    @((Split-Path $Recording -Parent) -split '[\\/:]') + @($Extra -split '[\\/:]')
+  $SavedPath = $env:PATH
+  $Run = 0
+  $Summary = @()
+  $Versions = @()
+  foreach ($Build in $Builds) {
+    $Run += 1
+    $Output = Join-Path $Dir "$Label-run$Run.json"
+    if (Test-Path -LiteralPath $Output) { throw "$Output already exists. Move it away and run again." }
+    try {
+      if ($Build) {
+        $env:PATH = $Build + [IO.Path]::PathSeparator + $SavedPath
+        $Expected = [IO.Path]::GetFullPath((Join-Path $Build $Exe))
+        $Selected = [IO.Path]::GetFullPath((Get-Command ffprobe -CommandType Application | Select-Object -First 1).Source)
+        if ($Selected -ne $Expected) { throw "Run ${Run}: PATH does not select the ffprobe in that folder. Nothing was run." }
+      }
+      python -I $ScriptPath $Zip $Commit $Label $Recording $Output
+      $Code = $LASTEXITCODE
+    } finally { $env:PATH = $SavedPath }
+    if ($Code) { throw "Run $Run failed. There is nothing to share from it." }
+    $Text = Get-Content -LiteralPath $Output -Raw
+    $Found = @($Private | Where-Object { $_ -and $_.Length -ge 3 -and $Text.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -Unique)
+    $Json = $Text | ConvertFrom-Json
+    $Short = @($Json.passes.PSObject.Properties | Where-Object { $_.Value.exit_status -ne 0 -or $_.Value.stopped -ne 'no' -or -not $_.Value.structurally_complete_end } | ForEach-Object { $_.Name })
+    $Passes = if ($Short.Count) { "incomplete passes: $($Short -join ', ')" } else { 'all passes complete' }
+    # Only a reduced numeric version string counts; an unknown version is a JSON object, never compared.
+    $Version = if ($Json.tool_version -is [string] -and $Json.tool_version -match '^[0-9]+(\.[0-9]+){1,3}$') { $Json.tool_version } else { $null }
+    $Summary += "Run ${Run}: ffprobe $(if ($Version) { $Version } else { 'version unconfirmed' }); $Passes; evidence $($Json.evidence_outcome)."
+    $Versions += $Version
+    if ($Build -and -not ($ExtraNumber -and $Version)) {
+      Write-Warning "Run ${Run}: the ffprobe version cannot be confirmed, so it is not known which ffprobe was used. Treat run $Run as unconfirmed."
+      $Versions[-1] = $null
+    } elseif ($Build -and $ExtraNumber -ne $Version) {
+      throw "Run $Run reports ffprobe $Version, but the $Exe in that folder is $ExtraNumber`: another ffprobe was used. Do not use run $Run."
+    }
+    if ($Found.Count) { Write-Warning "Do not share $Output yet. It contains: $($Found -join ', ')" }
+    else { Write-Host "$Output contains none of the recording's file or folder names, your user name or the computer name." }
+  }
+  $Summary | ForEach-Object { Write-Host $_ }
+  if ($Versions.Count -gt 1) {
+    if (@($Versions | Where-Object { -not $_ }).Count) { Write-Host 'At least one ffprobe version is unconfirmed: the runs are neither a confirmed repeat nor a confirmed cross-version comparison.' }
+    elseif (@($Versions | Select-Object -Unique).Count -eq 1) { Write-Host 'Both runs report the same ffprobe version: a repeat run, not a cross-version comparison. A matching version does not show that the same executable ran.' }
+    else { Write-Host 'The runs report different ffprobe versions: a cross-version comparison. Compare only what the summaries show as complete with the same evidence outcome.' }
+  }
+}
 ```
