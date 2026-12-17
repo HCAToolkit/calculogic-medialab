@@ -144,7 +144,8 @@ Each `TimeRange` and each time point carries its domain key. Comparing or adding
 
     t_source = p_s · b_s − p_a · b_a
 
-- All arithmetic is exact rational arithmetic, with no rounding at any step. Origin inputs are integer pts. *p_s* may be a rational tick count, because inferred terminal positions can be fractional ticks (R1's audio terminal is 47296/3 at 1/1000). The result keeps the input's form (`RationalTicks` where the input was).
+- All arithmetic is exact rational arithmetic, with no rounding at any step. Origin inputs are integer pts. *p_s* may be a rational tick count, because inferred terminal positions can be fractional ticks (R1's audio terminal is 47296/3 at 1/1000). The inputs stay as recorded evidence: `Ticks` and `RationalTicks` values are preserved unchanged with their time bases.
+- The mapped source-coordinate position is exact media time, in rational seconds (3.1), not a provider tick type. Provider ticks belong to a stream's time base; source time does not. (This clarifies B-C2 after review of PR #41; the decision is unchanged.)
 - A stream's signed offset is Δ_s = (first decoded presented pts of *s*) · b_s − p_a · b_a.
 - Each derived value names both inputs, by operation-local stream reference and quantity, and carries both inputs' tier, qualification and coordinate system. A value derived from an inferred input is inferred.
 - Raw pts and time bases are never rewritten. The mapping is a recorded relation, not a transformation of observations.
@@ -179,7 +180,7 @@ Each `TimeRange` and each time point carries its domain key. Comparing or adding
 
 **Relation to edit plan v1 (B-D5):**
 - The v1 plan contract and `source_ms` are not modified or reinterpreted (section 6).
-- **Numerical coincidence:** when every used stream passes v1 bootstrap eligibility and the anchor's first decoded presentation is 0, a v1 `source_ms` value and the adopted source coordinate have the same number.
+- **Numerical coincidence:** when every used stream passes v1 bootstrap eligibility and the anchor's first decoded presentation is 0, a v1 `source_ms` value and the adopted source coordinate denote the same time **after exact unit conversion** (`source_ms/1000` seconds, 3.6). For example, `source_ms` 1000 corresponds to 1 s; the raw numbers differ.
 - That coincidence is not an **established temporal relationship**. It does not prove that a v1 plan and the derived coordinate refer to the same presentation, because v1 eligibility checks only the reported `start_time` (1.3). No mapping between them is assumed.
 - Plan intent (what a plan asks for) and render realization (what a render produced) stay distinct. Slice C owns realization: leading silence, gaps and timestamp resets.
 
@@ -200,10 +201,14 @@ Per stream, in source coordinates (3.3.1):
 
 **Rules:**
 - **Independent ends (B-C1).** First and terminal presentation are each a value or their own outcome (`first_unavailable`, `terminal_unavailable`). The span is available only when both ends are; otherwise it carries the outcome of the missing end. A known end is never discarded because the other is unknown.
-- **Duration fallback.** Where no stream `duration` is reported, the terminal presentation is the extent candidate. It is labeled inferred, with its method, inputs and the observing tool version, and is never called a duration. A reported `duration`, where present, is kept beside it, and a disagreement is surfaced.
+- **Duration fallback.** Where no stream `duration` is reported, the terminal presentation is the extent candidate. It is labeled inferred, with its method, inputs and the observing tool version, and is never called a duration. A reported `duration`, where present, is kept beside it, and a disagreement is surfaced as one of two distinct comparisons, each named and carrying both sides' qualifications:
+  - reported duration against the observed first-to-terminal span (a length against a length);
+  - a reported end, where one exists, against the terminal presentation (a position against a position).
+
+  A reported duration is never compared directly with a terminal position. Neither comparison, agreeing or not, establishes coverage.
 - **Tags.** `DURATION` tags are evidence only.
 - **Tool version.** Extents carry the observing tool version as provenance; equality across versions is not assumed.
-- **Coverage.** Coverage is never inferred from a terminal position or from counts. An inferred terminal position establishes neither coverage nor render eligibility.
+- **Coverage.** Coverage is never inferred from a terminal position, from the observed span, from a duration comparison or from counts. An inferred terminal position establishes neither coverage nor render eligibility.
 - **Combining streams.** No policy here combines several streams' bounds into source bounds. That policy belongs to slice C, which knows which streams a render uses.
 
 ### 3.4 Frame rates and frame references

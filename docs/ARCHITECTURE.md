@@ -258,7 +258,7 @@ The temporal and media identity contracts (issue #11, S5) are in [TEMPORAL_AND_M
 - Only what reviewed slices implemented (U11 and S5a–S5d) is current behavior, and the sections above remain the record of it. The rest of that document is approved design, not current runtime behavior.
 
 Source time origin and presentation extent (slice B1, issue #39; owner decision, **not implemented**):
-- U2 is decided: source time zero is the anchor video stream's first decoded presented pts, and every stream maps by `t_source = p_s · b_s − p_a · b_a` in exact rationals, with signed offsets preserved ([TEMPORAL_AND_MEDIA_IDENTITY.md](TEMPORAL_AND_MEDIA_IDENTITY.md) 3.3.1).
+- U2 is decided: source time zero is the anchor video stream's first decoded presented pts, and every stream maps by `t_source = p_s · b_s − p_a · b_a` to exact rational seconds, with provider ticks kept as evidence and signed offsets preserved ([TEMPORAL_AND_MEDIA_IDENTITY.md](TEMPORAL_AND_MEDIA_IDENTITY.md) 3.3.1).
 - Per-stream extent is first presentation (measured), terminal presentation (inferred) and the observed first-to-terminal span, each a value or a named outcome; terminal presentation is the duration fallback and is never called a duration (3.3.2).
 - Target derivation (B2, separately authorized): a pure function from PO-3 `StreamTimingObservations`, plus an optional operation-local anchor reference, to an origin mapping, per-stream offsets and per-stream extents. No provider pass, CLI command, serialization, renderer change or plan change. Module and type names are decided in B2's issue.
 - Edit plan v1, `source_ms` and renderer eligibility are unchanged. Combining streams' bounds and render realization belong to slice C.
