@@ -907,6 +907,7 @@ This section records `media.observe_stream_timing(decode=all)` at commit `6cc819
 | Procedure | The reviewed block of Appendix D, report script SHA-256 `fe2c8a505dcbe58b9ed88f45f8f7f006b918becc8afd051fb4a965fd010dc7b2`, Media Lab source from `git archive` of commit `6cc8198fb6610a203c53fffa19bb0be4f97b656e` |
 | Environment | Windows 11, Python 3.13.13, FFprobe 9.1 (the same build for every run; no second build was run) |
 | Report | `report_revision` 1, decode selection `all` |
+| Execution | The owner ran the block through a PowerShell helper, `Invoke-SliceA`, defined once in one PowerShell session and called once per recording. The independent review of PR #38 verified that the helper contained the Appendix D block unchanged |
 | Elapsed | R1 1.1 s, R1a 1.4 s, R2 135.3 s |
 
 | Label | Recording | Length (format `duration`) |
@@ -915,11 +916,33 @@ This section records `media.observe_stream_timing(decode=all)` at commit `6cc819
 | R1a | A different short OBS recording, run first by mistake as R1 and kept as additional evidence because its audio timestamps differ. Its report's `label` field reads `R1`; the owner renamed the report file afterwards, and the report is otherwise unchanged | 331/20 s (16.55 s) |
 | R2 | A normal OBS recording of the owner's usual kind | 879917/500 s (29 min 19.834 s) |
 
-**OBS context (owner-supplied).** The owner states that the OBS settings were the same for all three recordings. This is recorded as context, not as evidence about the cause of any difference below. The OBS version, encoder settings, whether any recording was paused and resumed, and OBS's lag counts were not supplied and are unknown.
+**OBS context (owner-supplied).** The owner states that the OBS settings were the same for all three recordings. Section 9.1 records R1's allowlisted settings from the owner's settings screens. By the owner's statement they apply to R1a and R2:
+- OBS 33.0.3 (64-bit), Matroska, Advanced output mode, Standard recording;
+- video encoder "Use stream encoder", nominal frame rate 60;
+- FFmpeg AAC, 48 kHz, 160 per track, 3 enabled tracks.
 
-**Privacy.** The reports were not committed; their values are transcribed here. The block's name scan warned for none of the reports (owner). The independent reviewer inspected every key and text value of the three raw reports and found no identifying text. Every text value is one of `ffprobe`, `9.1`, `Windows 11`, `matroska,webm`, `h264`, `aac`, an enumeration value or a `DURATION` tag.
+Still unknown:
+- the encoder name, rate-control mode, keyframe interval and any constant- or variable-frame-rate option (not provided in section 9.1);
+- the OBS version actually used for R1a and R2 (not confirmed separately);
+- whether any recording was paused and resumed;
+- OBS's lag counts.
 
-Every recording has the same layout: stream 0 is H.264 video and streams 1–3 are AAC, 48000 Hz, 2 channels, all with time base 1/1000, in Matroska (`matroska,webm`). The three audio streams of each recording gave identical values in every field, so the tables give them once.
+The owner's statement is context, not evidence about the cause of any difference below.
+
+**Privacy.** The reports were not committed; their values are transcribed here.
+- *Name scan:* the owner reports that the block's name scan warned for none of the reports.
+- *Owner's inspection before sharing* (specification section 6.5): not yet recorded. The owner has not yet stated that they looked through each report before sharing it, and criterion 4 stays open until they do.
+- *Reviewer:* the independent reviewer inspected every key and text value of the three raw reports and found no identifying text.
+
+The text values in the reports are of these kinds:
+- the report's fixed description, the label and the pinned commit;
+- the provider (`ffprobe`), tool and Python versions (`9.1`, `3.13.13`) and the operating system (`Windows 11`);
+- format, codec and media-type identifiers (`matroska,webm`, `h264`, `aac`, `video`, `audio`);
+- enumeration values (tiers, reasons, coordinates, methods, record kinds, sources, anchor, placement, sequence, inclusion, evidence outcome, departure kinds);
+- numbers, time bases and exact fractions written as text, including residuals;
+- `DURATION` tags.
+
+Every recording has the same layout: stream 0 is H.264 video and streams 1–3 are AAC, 48000 Hz, 2 channels, all with time base 1/1000, in Matroska (`matroska,webm`). In each recording the three audio streams gave identical timing values, so the tables give those once. The streams differ in the record ordinals of their retained examples and inference inputs, because ordinals count records of every stream (section 12.6). Section 13.3 lists them per stream.
 
 ### 13.2 Completion and coverage
 
@@ -948,7 +971,9 @@ Ticks are 1/1000 s. Measured values are exact; terminal positions are inferred, 
 | Packet pts: first encountered, last encountered, maximum | 0, 15800, 15800 | 0, 16533, 16533 | 0, **1759767**, **1759817** |
 | Packets without dts | 2 | 2 | 2 |
 | Presented pts: first, last | 0, 15800 | 0, 16533 | 0, 1759817 |
+| Presented pts: minimum, maximum | 0, 15800 | 0, 16533 | 0, 1759817 |
 | Terminal position (`max_pts_plus_duration`) | 15817 (15800 + 17) | 16550 (16533 + 17) | 1759834 (1759817 + 17) |
+| Presentation span (terminal position minus first presented pts) | 15817 | 16550 | 1759834 |
 
 In R2 the last *encountered* video packet pts (1759767) and the *maximum* video packet pts (1759817) differ by 50 ms. They are separate observations. In the order packets were encountered, video pts did not increase at 51238 of 105588 tested pairs (R1: 456 of 945; R1a: 486 of 989), while decoded presented pts never failed to increase (section 13.4).
 
@@ -958,6 +983,7 @@ In R2 the last *encountered* video packet pts (1759767) and the *maximum* video 
 |---|---|---|---|
 | Reported `start_pts`, `start_time` | 21, 21/1000 | 0, 0 | 21, 21/1000 |
 | Reported `initial_padding` | 1024 | 1024 | 1024 |
+| Reported stream `duration`, `duration_ts`, `nb_frames` | not reported | not reported | not reported |
 | Reported `DURATION` tag | 00:00:15.786000000 | 00:00:16.490000000 | 00:29:19.807000000 |
 | Packets; decoded frames | 739; 738 | 773; 772 | 82490; 82489 |
 | Packet pts: first, last | 0, 15744 | −21, 16448 | 0, 1759765 |
@@ -965,11 +991,21 @@ In R2 the last *encountered* video packet pts (1759767) and the *maximum* video 
 | Skip-samples packets (example pts, value) | 1 (0, 1024) | 1 (−21, 1024) | 1 (0, 1024) |
 | Discard-padding packets (example value) | 1 (0) | 1 (0) | 1 (0) |
 | Presented pts: first, last | 21, 15744 | 0, 16448 | 21, 1759765 |
+| Presented pts: minimum, maximum | 21, 15744 | 0, 16448 | 21, 1759765 |
 | Decoded samples | 755712 | 790528 | 84468736 |
 | Terminal position (`max_pts_plus_samples`) | 47296/3 ≈ 15765.33 | 49408/3 ≈ 16469.33 | 5279359/3 ≈ 1759786.33 |
+| Presentation span (terminal position minus first presented pts) | 47233/3 ≈ 15744.33 | 49408/3 ≈ 16469.33 | 5279296/3 ≈ 1759765.33 |
 | Continuity: boundaries tested, untested, breaks | 737, 0, 0 | 771, 0, 0 | 82488, 0, 0 |
 
 In each recording, each audio stream has one more packet than decoded frames, and its first packet carries skip-samples of 1024. That is consistent with the first packet's samples being discarded whole; the reports do not establish it as the cause.
+
+**Audio record ordinals per stream** (streams 1, 2, 3). Ordinals count records of every stream in a pass, so they are positions in the pass, not frame or packet indexes within a stream.
+
+| | R1 | R1a | R2 |
+|---|---|---|---|
+| Skip-samples and discard-padding example (packet pass) | 3, 4, 5 | 1, 2, 3 | 3, 4, 5 |
+| Input of the last packet end (packet pass) | 3160, 3161, 3162 | 3305, 3306, 3307 | 353055, 353056, 353057 |
+| Input of the terminal position (decoded pass) | 3155, 3156, 3157 | 3300, 3301, 3302 | 353050, 353051, 353052 |
 
 **Relations between streams and tags** (observations; causes not established):
 
@@ -997,13 +1033,14 @@ The audio `DURATION` tag equals the last audio packet pts plus 42 ms in all thre
 | Steps regular, skip, repeated-point, backward; skipped points | 944, 1, 0, 0; 3 | 988, 1, 0, 0; 3 | 105587, 1, 0, 0; 1 |
 | Evidence limits | none | none | none |
 | Skip example: record ordinal, pts, point, residual, skipped points | 3159, 15800, 948, 0, 3 | 3305, 16533, 992, −1/3, 3 | 353055, 1759817, 105589, 1/3, 1 |
+| Skip example: video frame index (derived; see below) | 945 | 989 | 105588 |
 | Every observed departure retained as an example | yes, for every kind | yes | yes |
 
 **Placement.** Every frame of every recording, the final frames included, is within one tick of its grid point.
 
 **Sequence.** In each recording the only departure is the step into the final frame, which skips grid points: from point 944 to 948 in R1 (a 67-tick step), 988 to 992 in R1a (66 ticks) and 105587 to 105589 in R2 (34 ticks). Section 9.4 described R1's last frame as 50 ms late against its index; this is the same step.
 
-**Prefix conclusions** (rules of the slice A specification, section 5). For each recording every condition holds: all passes complete, decoded attribution complete, evidence outcome `match`, at least one tested step, no untested step, no frame skipped for a missing or malformed timestamp, determinate placement and sequence, no evidence limits, and every departure kind fully enumerated. Each therefore has a **candidate uninterrupted prefix** ending before its departure frame: frames 0–944 (R1), 0–988 (R1a) and 0–105587 (R2). Within each prefix a frame's index equals its grid point. The departure frame is not part of the prefix. "Candidate" means the observations support it; it is not a renderer rule.
+**Prefix conclusions** (rules of the slice A specification, section 5). For each recording every condition holds: all passes complete, decoded attribution complete, evidence outcome `match`, at least one tested step, no untested step, no frame skipped for a missing or malformed timestamp, determinate placement and sequence, no evidence limits, and every departure kind fully enumerated. Each therefore has a **candidate uninterrupted prefix**: the video frames from the anchor up to, but not including, the departure frame. The prefixes are frames 0–944 (R1), 0–988 (R1a) and 0–105587 (R2). Frame indexes here count decoded frames within the video stream. They are derived, not reported: the skip example's record ordinal counts records of every stream (section 12.6). The departure frame's pts equals the last and maximum presented pts, and presented pts increased at every step, so it is the last video frame: index 945, 989 and 105588. Within each prefix a frame's index within the video stream equals its grid point. The departure frame is not part of the prefix; it lies on grid point 948, 992 and 105589 respectively. "Candidate" means the observations support it; it is not a renderer rule.
 
 ### 13.5 R1 consistency with section 9
 
@@ -1014,7 +1051,13 @@ Same file (located again by the owner), same FFprobe version (9.1). Section 9 us
 | Video packets, decoded frames | 946, 946 | 946, 946 | equal |
 | Video first presented pts, terminal position | 0, 15817 (15800 + 17) | 0, 15817 (`max_pts_plus_duration`) | equal |
 | Step table | 16: 315, 17: 629, 67: 1 | same; 945 tested, 0 untested | equal |
+| Grid test | one; both rates 60/1; anchor 0; period 50/3 ticks (expected, specification section 7.5) | one; sources `r_frame_rate` and `avg_frame_rate` (60/1); anchor `first_presented_pts` (0); period 50/3 ticks | equal |
+| Placement | `within_one_tick`, maximum residual 1/3 (expected: section 9.4 puts frames 0–944 within 1/2 tick; integer pts give residuals 0 or ±1/3) | `within_one_tick`, maximum residual 1/3 | consistent |
 | Grid frames (section 9.4 by index: 315 at 0, 630 in (0, 1/2], 1 at 50 ticks) | 316 exact, 630 within one tick, 0 off-point | same | consistent: the last frame is exactly on point 948 |
+| Steps and sequence | section 9.4: the last frame is 50 ms late against its index; expected under PO-3: regular 944, skip 1, skipped points 3, repeated-point 0, backward 0, sequence `skipped_points` | regular 944, skip 1, skipped points 3, repeated-point 0, backward 0; sequence `skipped_points`; no evidence limits | consistent: the same 67-tick step, from point 944 to 948 |
+| Skip example | expected: pts 15800, point 948, residual 0, skipped points 3 | pts 15800, point 948, residual 0, skipped points 3 (record ordinal 3159; video frame index 945) | equal |
+| Enumeration | expected: skip count 1 equal to the examples retained | skip: count 1, 1 retained, `all_occurrences_retained` true; off-point, repeated-point and backward: count 0, 0 retained, true | equal |
+| Prefix conclusion | expected: candidate uninterrupted prefix of frames 0–944, ending before frame 945 | candidate uninterrupted prefix of frames 0–944 (section 13.4) | equal |
 | Audio (each): packets, decoded frames, first presented, terminal, samples, breaks | 739, 738, 21, 47296/3, 755712, 0 | same; 737 boundaries tested | equal |
 | Reported: `start_time` video, audio; stream `duration`; `DURATION` tags; `initial_padding` | 0, 21/1000; absent; 15.817 and 15.786; 1024 | same | equal |
 
@@ -1033,13 +1076,13 @@ Nothing here is a decision. Every deferred decision stays with the owner.
 | B: source origin (U2) | Video first presented pts is 0 in all three. Audio starts +21 ms after video in R1 and R2 and with video in R1a, under the same OBS settings by the owner's account. The packet-level start and reported `start_time` differ in the same way. | Enough evidence that a convention defined on demuxer-exposed or reported starts would yield different offsets for recordings made with the same settings; decoded presentation gave a measured signed offset for every recording. The cause of the R1a difference needs research only if B's rule would depend on it. |
 | B: extent and duration fallback | Terminal positions are inferred. The video `DURATION` tag and the format duration equal the video terminal position in all three; the audio tag exceeds the audio terminal position by 62/3 ms in all three. Audio ends 47.67–80.67 ms before video. | Enough evidence to keep terminal positions as inferred with their method, and not to read the audio `DURATION` tag as an audio extent. Why the audio tag differs is not established. |
 | B: coverage | No audio continuity break and no untested boundary; no untested video step. | Observed continuity only; an inferred terminal position is not itself evidence of coverage. |
-| C: frame selection | Each recording has a candidate uninterrupted prefix to its final frame; the only departure is the final step (3, 3 and 1 skipped points). | For ranges ending before the final frame, frame ordinals and grid points agree in these recordings. Ranges that include the final frame need the departure handled. Targeted range evidence does not appear necessary for R2 under the section 5 rules, because its only departure is located. |
+| C: frame selection | Each recording has a candidate uninterrupted prefix ending before its departure frame, which is its last video frame (index 945, 989, 105588). The only departure is that final step, which skips 3, 3 and 1 grid points. | Input: within each prefix, a frame's index within the video stream (not its record ordinal) equals its grid point. Every departure is located under the section 5 rules, so no further range evidence was identified as needed to state this input. How slice C treats missing grid points and range boundaries at or after a departure frame is for slice C to decide; this evidence sets no eligibility rule. |
 | C: rates | 60/1 in all three. | 100 ms boundaries are whole frames (6) at this rate. |
 | C: realization | Audio starts +21 ms after video in R1 and R2. The renderer resets each stream's timestamps independently. | C must examine how a nonzero signed offset is realized; this evidence gives its size for these recordings. |
 
 ### 13.8 Limits
 
-- One computer, one FFprobe build (9.1), and one OBS configuration by the owner's account; OBS version and settings, pause or resume, and lag counts unknown.
+- One computer, one FFprobe build (9.1), and one OBS configuration by the owner's account. The settings known from section 9.1 apply by that account. Still unknown: the encoder name, rate-control mode and keyframe interval, the OBS version used for R1a and R2, pause or resume, and lag counts.
 - Three recordings, one of them long. A final-step skip appeared in all three; that is an observation, not a rule.
 - No OBS remux (R3) and no second FFprobe build.
 - Causes of the final-step departures, of the differing audio starts and of the audio `DURATION` tag offset are not established.
