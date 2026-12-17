@@ -907,7 +907,7 @@ This section records `media.observe_stream_timing(decode=all)` at commit `6cc819
 | Procedure | The reviewed block of Appendix D, report script SHA-256 `fe2c8a505dcbe58b9ed88f45f8f7f006b918becc8afd051fb4a965fd010dc7b2`, Media Lab source from `git archive` of commit `6cc8198fb6610a203c53fffa19bb0be4f97b656e` |
 | Environment | Windows 11, Python 3.13.13, FFprobe 9.1 (the same build for every run; no second build was run) |
 | Report | `report_revision` 1, decode selection `all` |
-| Execution | The owner ran the block through a PowerShell helper, `Invoke-SliceA`, defined once in one PowerShell session and called once per recording. The independent review of PR #38 verified that the helper contained the Appendix D block unchanged |
+| Execution | The owner ran the block through a PowerShell helper, `Invoke-SliceA`, defined once in one PowerShell session and called once per recording. The helper retrieved the approved block from GitHub, checked the SHA-256 of the complete block, and ran it unchanged. The independent review of PR #38 verified this |
 | Elapsed | R1 1.1 s, R1a 1.4 s, R2 135.3 s |
 
 | Label | Recording | Length (format `duration`) |
@@ -917,13 +917,14 @@ This section records `media.observe_stream_timing(decode=all)` at commit `6cc819
 | R2 | A normal OBS recording of the owner's usual kind | 879917/500 s (29 min 19.834 s) |
 
 **OBS context (owner-supplied).** The owner states that the OBS settings were the same for all three recordings. Section 9.1 records R1's allowlisted settings from the owner's settings screens. By the owner's statement they apply to R1a and R2:
-- OBS 33.0.3 (64-bit), Matroska, Advanced output mode, Standard recording;
+- Matroska, Advanced output mode, Standard recording;
 - video encoder "Use stream encoder", nominal frame rate 60;
 - FFmpeg AAC, 48 kHz, 160 per track, 3 enabled tracks.
 
+OBS version: 33.0.3 (64-bit) for R1 (section 9.1). It was not confirmed separately for R1a and R2.
+
 Still unknown:
 - the encoder name, rate-control mode, keyframe interval and any constant- or variable-frame-rate option (not provided in section 9.1);
-- the OBS version actually used for R1a and R2 (not confirmed separately);
 - whether any recording was paused and resumed;
 - OBS's lag counts.
 
@@ -931,7 +932,8 @@ The owner's statement is context, not evidence about the cause of any difference
 
 **Privacy.** The reports were not committed; their values are transcribed here.
 - *Name scan:* the owner reports that the block's name scan warned for none of the reports.
-- *Owner's inspection before sharing* (specification section 6.5): not yet recorded. The owner has not yet stated that they looked through each report before sharing it, and criterion 4 stays open until they do.
+- *Owner's inspection before sharing* (specification section 6.5): partial. The owner looked through the start of each report before sharing it, but did not read any of them in full. The owner states that the reports' length, and not knowing what to look for, made a full manual inspection difficult.
+- *Exception (owner-approved).* For these three reports only, the owner accepts the partial inspection in place of the full inspection of section 6.5. The grounds are that the block's name scan and the reviewer's full inspection both passed. This is not a general waiver: later reports still need the inspection, or whatever replaces it once the owner approves a replacement.
 - *Reviewer:* the independent reviewer inspected every key and text value of the three raw reports and found no identifying text.
 
 The text values in the reports are of these kinds:
@@ -1082,11 +1084,20 @@ Nothing here is a decision. Every deferred decision stays with the owner.
 
 ### 13.8 Limits
 
-- One computer, one FFprobe build (9.1), and one OBS configuration by the owner's account. The settings known from section 9.1 apply by that account. Still unknown: the encoder name, rate-control mode and keyframe interval, the OBS version used for R1a and R2, pause or resume, and lag counts.
+- One computer, one FFprobe build (9.1), and one OBS configuration by the owner's account. The settings known from section 9.1 apply by that account. OBS 33.0.3 is confirmed for R1 only. Still unknown: the encoder name, rate-control mode and keyframe interval, pause or resume, and lag counts.
+- The owner's pre-sharing inspection was partial; section 13.1 records the exception.
 - Three recordings, one of them long. A final-step skip appeared in all three; that is an observation, not a rule.
 - No OBS remux (R3) and no second FFprobe build.
 - Causes of the final-step departures, of the differing audio starts and of the audio `DURATION` tag offset are not established.
 - Observations, not decisions.
+
+**Process requirement for future work (owner-stated, not scheduled).** A full manual read of long JSON reports proved hard to do reliably. The owner asks for a local, automated privacy check of a report before it is shared, which:
+- runs on the owner's computer;
+- gives short findings;
+- says why each unexpected field or value was flagged;
+- can optionally write a sanitized copy for sharing, without changing the original report.
+
+Passing the check would not by itself guarantee privacy. Its scope, owner, form and whether it replaces or supports the owner's inspection are not decided here. They need their own issue and the owner's approval.
 
 ## Appendix A: the probe (`s6probe.py`)
 
