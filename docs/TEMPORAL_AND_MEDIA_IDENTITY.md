@@ -5,7 +5,7 @@
   - Approving a contract does not implement it.
   - Approving a recommendation to defer a decision does not resolve that decision. Deferred decisions remain unresolved (section 8).
   - The approval does not finalize serialization, storage mechanisms, identifier schemes or implementation details.
-- **Implementation.** Only what a reviewed slice implemented is current behavior: U11 (issue #14), S5a (#16), S5b (#18), S5c (#20) and S5d (#24). That behavior is recorded in `ARCHITECTURE.md` under current implementation reality. Everything else here is approved design that is not implemented.
+- **Implementation.** Only what a reviewed slice implemented is current behavior: U11 (issue #14), S5a (#16), S5b (#18), S5c (#20), S5d (#24) and slice B2 (#42, the source time derivation of 3.3.1 and 3.3.2). That behavior is recorded in `ARCHITECTURE.md` under current implementation reality. Everything else here is approved design that is not implemented.
 - **Baseline.** Section 1 is the implementation inventory at base commit `933ca81` and stays that historical baseline; it is not updated as slices land. This document itself changes no runtime behavior, edit plan or transcript. A contract here is not a commitment to any module, schema or storage mechanism.
 - **Pending qualification.** The nonblocking §4.5 qualification recorded on issue #11 is still to be applied before session work: camera C overlaps A only over their actual shared interval, and multi-source reverse lookups aggregate explicitly keyed placements, each pairwise mapping keeping its own domain keys.
 
@@ -110,7 +110,7 @@ Each `TimeRange` and each time point carries its domain key. Comparing or adding
 
 ### 3.3.1 Adopted source time origin (U2; slice B1, issue #39)
 
-**Status: owner decision, target design, not implemented.** The derivation is slice B2, separately authorized. Nothing in this subsection changes current behavior, edit plan v1 or any observation contract. Evidence references are to [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md) sections.
+**Status: owner decision, implemented by slice B2 (issue #42)** as `source_time.py`; `ARCHITECTURE.md` records the implementation under current implementation reality. Nothing in this subsection changes edit plan v1 or any observation contract. Evidence references are to [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md) sections.
 
 **Evidence that decided it:**
 - The video first presented pts is 0 in R1, R1a and R2 on FFprobe 9.1 (13.3).
@@ -150,6 +150,12 @@ Each `TimeRange` and each time point carries its domain key. Comparing or adding
 - Each derived value names both inputs, by operation-local stream reference and quantity, and carries both inputs' tier, qualification and coordinate system. A value derived from an inferred input is inferred.
 - Raw pts and time bases are never rewritten. The mapping is a recorded relation, not a transformation of observations.
 
+**Source domain per derivation (B2-D2, issue #42).** Each successful derivation maps into a fresh operation-local source domain (`DomainKey(SOURCE, scope)` with a new `OperationScope`), keeping the observation operation and the selected anchor as provenance.
+- The origin creates its domain when it is constructed; a caller cannot supply one. Every new origin, including one built from another by changing its anchor, has its own domain, while results rebuilt from one unchanged origin keep that origin's domain (PR #43 review, B2-I5).
+- Two derivations never share a domain, even from one observation operation with the same anchor; one operation with two video streams can give two derivations with different zeros. A caller that needs comparable positions uses one derivation.
+- Positions from different observation operations never compare; relating them needs revision identity (U4), which is not resolved here.
+- The scope is never serialized and is not an asset, revision or stream identity.
+
 **Candidate and selected anchors (B-D2):**
 - A **candidate anchor** is a stream of the same observation operation whose reported `codec_type` is `video`. Inclusion, completeness and pts usability are checked afterwards as outcomes; they do not choose among candidates.
 - **One candidate:** it is the anchor. This is a structural count, not a stream role (U8).
@@ -174,9 +180,10 @@ Each `TimeRange` and each time point carries its domain key. Comparing or adding
 | `anchor_empty` | Origin | The anchor has no decoded frames |
 | `anchor_pts_unavailable` | Origin | The anchor has frames but no usable first presented pts (G8) |
 | `time_base_unusable` | Origin or stream | The anchor's or the stream's time base is missing or not a positive rational |
-| `stream_unavailable` | Stream | One mapped stream is empty, excluded, or has no usable first presented pts. The origin itself may still be determinate |
+| `stream_unavailable` | Stream | One mapped stream is excluded from decoding or has no decoded frames. The origin itself may still be determinate. A missing first presented pts on an included, non-empty stream is `first_unavailable` instead (B-C1; aligned in issue #42) |
 | `first_unavailable` | Stream extent | The stream's first presentation is unavailable (3.3.2) |
 | `terminal_unavailable` | Stream extent | The stream's terminal presentation is unavailable, for example when every input to `max_presented_end` lacks a duration or sample count (3.3.2) |
+| `negative_observed_difference` | Stream extent | Both ends are known but terminal minus first is negative, so no valid observed span exists; the signed difference is kept as a diagnostic (3.3.2; added by B2-D7, issue #42) |
 
 **Relation to edit plan v1 (B-D5):**
 - The v1 plan contract and `source_ms` are not modified or reinterpreted (section 6).
@@ -186,7 +193,7 @@ Each `TimeRange` and each time point carries its domain key. Comparing or adding
 
 ### 3.3.2 Presentation extent and the duration fallback (slice B1, issue #39)
 
-**Status: owner decision (B-D4, with B-C1), target design, not implemented.**
+**Status: owner decision (B-D4, with B-C1, B2-D7), implemented by slice B2 (issue #42).**
 
 No stream `duration` is reported in any OBS Matroska recording observed. The video `DURATION` tag and the format duration equal the inferred video terminal position; the audio tag exceeds the audio terminal position by 62/3 ms in R1, R1a and R2 (13.3). Terminal positions also differ between FFprobe versions (F6 video 32341 against 32336 at 1/16000; F6 AAC 97272 against 97256 at 1/48000; 12.4).
 
@@ -200,10 +207,11 @@ Per stream, in source coordinates (3.3.1):
 | Observed continuity and cadence | Continuity counts and breaks; cadence and grid evidence. They describe what was observed and tested and do not establish continuous coverage across the span | Measured, with qualification |
 
 **Rules:**
-- **Independent ends (B-C1).** First and terminal presentation are each a value or their own outcome (`first_unavailable`, `terminal_unavailable`). The span is available only when both ends are; otherwise it carries the outcome of the missing end. A known end is never discarded because the other is unknown.
+- **Independent ends (B-C1).** First and terminal presentation are each a value or their own outcome (`first_unavailable`, `terminal_unavailable`). The span is available only when both ends are; otherwise it carries the outcome of the missing end, or both outcomes when both are missing. A known end is never discarded because the other is unknown.
+- **Negative difference (B2-D7, issue #42).** In a disrupted stream with incomplete duration evidence, terminal minus first can be negative (first encountered pts 100 with no usable duration; a later frame at pts 0 ending at 1 gives −99). The signed exact difference is kept as a diagnostic, and the span is `negative_observed_difference`. Nothing clamps, reorders or corrects the ends, and the difference is never used for eligibility.
 - **Duration fallback.** Where no stream `duration` is reported, the terminal presentation is the extent candidate. It is labeled inferred, with its method, inputs and the observing tool version, and is never called a duration. A reported `duration`, where present, is kept beside it, and a disagreement is surfaced as one of two distinct comparisons, each named and carrying both sides' qualifications:
-  - reported duration against the observed first-to-terminal span (a length against a length);
-  - a reported end, where one exists, against the terminal presentation (a position against a position).
+  - reported duration against the observed first-to-terminal span (a length against a length). The signed result `reported_duration_minus_span` may be negative; a negative value is a valid discrepancy. Without a valid span (unavailable, or a negative observed difference) the comparison states that no valid observed span exists;
+  - a reported end, where one exists, against the terminal presentation (a position against a position). Current observations hold no reported end (a `start_time` plus `duration` would be computed, not reported), so this comparison is not produced until such an observation exists.
 
   A reported duration is never compared directly with a terminal position. Neither comparison, agreeing or not, establishes coverage.
 - **Tags.** `DURATION` tags are evidence only.
@@ -498,7 +506,7 @@ The owner approved the reviewer's recommendations from the PR #12 review, as doc
 | ID | Decision | Reviewer recommendation |
 |---|---|---|
 | U1 | How exact rationals are serialized | Defer the wire format until the first new schema needs it |
-| U2 | Source time origin convention | Keep open; preserve raw timestamps and explicit origin mappings; let S6 supply evidence (S6 evidence: [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md), issue #27). **Decided by the owner in slice B1 (issue #39):** anchor-stream origin with explicit outcomes (3.3.1); not implemented (B2) |
+| U2 | Source time origin convention | Keep open; preserve raw timestamps and explicit origin mappings; let S6 supply evidence (S6 evidence: [MEDIA_TIMELINE_EVIDENCE.md](MEDIA_TIMELINE_EVIDENCE.md), issue #27). **Decided by the owner in slice B1 (issue #39):** anchor-stream origin with explicit outcomes (3.3.1); implemented by slice B2 (issue #42) |
 | U3 | Default range-to-frame policy | Exact-or-fail by default; explicit, consumer-owned quantization when needed |
 | U4 | Asset and revision identifier scheme | Defer implementation; establish the semantics now (5.1) |
 | U5 | When stronger revision evidence is required | Evidence appropriate to each operation; measure hashing cost later |
