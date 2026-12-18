@@ -15,9 +15,9 @@ from calculogic_medialab.media_observations import (
     DecodeSelection, DecodedInclusion, Inferred, Measured, ObservationOperation, Quantity, RationalTicks, Reported,
     StreamRef, Ticks, Unknown, position_difference)
 from calculogic_medialab.source_time import (
-    AnchorSelection, Indeterminate, MissingEnds, OriginIndeterminate, SourcePosition, SourceTimeDerivation,
-    SourceTimeOutcome as O, StreamSourceTime, Tier, derive_source_time)
-from calculogic_medialab.temporal import DomainKey, DomainKind, MediaTime, OperationScope
+    AnchorSelection, DerivationContext, Indeterminate, MissingEnds, OriginIndeterminate, SourceOrigin,
+    SourcePosition, SourceTimeDerivation, SourceTimeOutcome as O, StreamSourceTime, Tier, derive_source_time)
+from calculogic_medialab.temporal import DomainKey, DomainKind, OperationScope
 from observation_support import frame, metadata_json, observe, observe_decoded, stream
 import test_stream_timing_observation as real
 
@@ -25,8 +25,8 @@ ALL = DecodeSelection.ALL
 V61, V91 = '6.1.1', '9.1'  # as Provenance records them
 
 
-def audio(index=1, time_base='1/1000', **fields):
-    return stream(index, 'audio', 'aac', time_base=time_base, sample_rate='48000', channels=2, **fields)
+def audio(index=1, time_base='1/1000', codec='aac', **fields):
+    return stream(index, 'audio', codec, time_base=time_base, sample_rate='48000', channels=2, **fields)
 
 
 def derive(streams, frames, selection=ALL, anchor=None, **options):
@@ -36,14 +36,14 @@ def derive(streams, frames, selection=ALL, anchor=None, **options):
 
 
 def av(video_first, audio_first, *, version=V61, video_tb='1/1000', audio_tb='1/1000', video_end=None,
-       audio_last=None, samples=1024):
-    """One video and one AAC stream: video frames at its first pts (and an end, if given), audio frames from its first
-    pts to `audio_last`."""
+       audio_last=None, samples=1024, codec='aac'):
+    """One video and one audio stream: one video frame from its first pts (to `video_end`, if given), audio frames
+    from its first pts to `audio_last`, each of `samples` samples at 48 kHz."""
     frames = frame(0, video_first, 33 if video_end is None else video_end - video_first)
     frames += frame(1, audio_first, nb_samples=samples)
     if audio_last is not None:
         frames += frame(1, audio_last, nb_samples=samples)
-    return derive([stream(0, time_base=video_tb), audio(time_base=audio_tb)], frames, version=version)
+    return derive([stream(0, time_base=video_tb), audio(time_base=audio_tb, codec=codec)], frames, version=version)
 
 
 def seconds(position):
@@ -199,16 +199,29 @@ class MappingTests(unittest.TestCase):
 
     def test_per_version_offsets_and_terminals(self):
         """Synthetic reproductions of the recorded per-version values; equality across versions is not assumed."""
-        cases = [  # name, version, video first, audio first, expected offset (s)
-            ('F1', V61, 0, -21, Fraction(-21, 1000)), ('F1', V91, 0, 0, 0),
-            ('F3', V61, 1500, 1479, Fraction(-21, 1000)), ('F3', V91, 1500, 1500, 0),
-            ('F4', V61, 0, 250, Fraction(1, 4)), ('F4', V91, 0, 250, Fraction(1, 4)),
+        # Evidence 12.4 at 1/1000: video ends F1 and F4 2000, F3 3500 (all versions); AAC ends F1 6016/3 and F3
+        # 10516/3 (all versions, 1024-sample frames); F4 PCM first 250, end 2250 (48-sample frames of 1 ms).
+        cases = [  # name, version, video first, video end, audio first, audio end, samples, codec, offset (s)
+            ('F1', V61, 0, 2000, -21, Fraction(6016, 3), 1024, 'aac', Fraction(-21, 1000)),
+            ('F1', V91, 0, 2000, 0, Fraction(6016, 3), 1024, 'aac', 0),
+            ('F3', V61, 1500, 3500, 1479, Fraction(10516, 3), 1024, 'aac', Fraction(-21, 1000)),
+            ('F3', V91, 1500, 3500, 1500, Fraction(10516, 3), 1024, 'aac', 0),
+            ('F4', V61, 0, 2000, 250, 2250, 48, 'pcm_s16le', Fraction(1, 4)),
+            ('F4', V91, 0, 2000, 250, 2250, 48, 'pcm_s16le', Fraction(1, 4)),
         ]
-        for name, version, video_first, audio_first, offset in cases:
+        for name, version, video_first, video_end, audio_first, audio_end, samples, codec, offset in cases:
             with self.subTest(name=name, version=version):
-                _, result = av(video_first, audio_first, version=version)
-                self.assertEqual(result.streams[1].offset, offset)
+                last = audio_end - Fraction(samples * 1000, 48000)
+                self.assertEqual(last.denominator, 1)
+                _, result = av(video_first, audio_first, version=version, video_end=video_end,
+                               audio_last=int(last), samples=samples, codec=codec)
+                video, sound = result.streams
+                self.assertEqual(sound.offset, offset)
                 self.assertEqual(result.context.tool_version, version)
+                self.assertEqual(video.terminal.observation.value.value, video_end)
+                self.assertEqual(seconds(video.terminal), Fraction(video_end - video_first, 1000))
+                self.assertEqual(sound.terminal.observation.value.value, audio_end)
+                self.assertEqual(seconds(sound.terminal), Fraction(audio_end - video_first, 1000))
         for version, video_end, audio_end in ((V61, 32341, 97272), (V91, 32336, 97256)):  # F6 (12.4)
             with self.subTest(name='F6', version=version):
                 _, result = av(336, 0, version=version, video_tb='1/16000', audio_tb='1/48000', video_end=video_end,
@@ -258,15 +271,9 @@ class StreamAvailabilityTests(unittest.TestCase):
         self.assertIs(sound.offset, sound.first)  # B2-C2
         self.assertIsInstance(sound.minimum, Unknown)
 
-    def test_unavailable_first_does_not_suppress_known_terminal(self):
-        _, result = derive([stream(0)], frame(0, 0, 33))
-        video = result.streams[0]
-        unknown_first = Indeterminate(O.FIRST_UNAVAILABLE, video.stream)
-        rebuilt = StreamSourceTime(video.origin, video.stream, unknown_first, video.minimum, video.terminal,
-                                   MissingEnds((unknown_first,)), MissingEnds((unknown_first,)),
-                                   video.reported_duration, video.duration_comparison)
-        self.assertIsInstance(rebuilt.terminal, SourcePosition)
-        self.assertIs(rebuilt.offset, unknown_first)
+    # An unavailable first with a known terminal is not constructible from provider observations: the first
+    # presented pts is the first usable one, so any usable terminal implies a usable first. Result types are computed
+    # from observations, so it cannot be constructed by hand either (B2-I2).
 
     def test_negative_observed_difference(self):
         _, result = derive([stream(0, duration='0.050000')], frame(0, 100) + frame(0, 0, 1))
@@ -301,76 +308,125 @@ class DurationComparisonTests(unittest.TestCase):
 
 
 class ConstructionTests(unittest.TestCase):
-    """Invalid construction is rejected (B2-D3 checks, B2-C1 substitution)."""
+    """Result types accept only references and compute everything else from the observations they retain
+    (PR #43 review: B2-I1 and B2-I2); B2-C1 substitution is impossible by construction."""
 
     def setUp(self):
-        _, self.result = derive([stream(0), audio()], frame(0, 0, 33) + frame(1, 10, nb_samples=1024))
+        self.observations, self.result = derive([stream(0), audio()], frame(0, 0, 33) + frame(1, 10, nb_samples=1024))
         self.video, self.sound = self.result.streams
+        self.context = self.result.context
 
-    def test_position_from_another_stream_quantity_or_origin_is_rejected(self):
-        with self.assertRaises(ValueError):
-            dataclasses.replace(self.sound, first=self.video.first)
-        with self.assertRaises(ValueError):
-            dataclasses.replace(self.sound.first, stream=self.video.stream)
-        with self.assertRaises(ValueError):
-            dataclasses.replace(self.sound.first, quantity=Quantity.MIN_PRESENTED_PTS)
-        with self.assertRaises(ValueError):
-            dataclasses.replace(self.sound, minimum=self.sound.first)
-        other = derive_source_time(self._observations())
-        with self.assertRaises(ValueError):
-            dataclasses.replace(self.sound, first=other.streams[1].first)
+    def origin(self, context, anchor=None, selection=AnchorSelection.SINGLE_CANDIDATE):
+        return SourceOrigin(DomainKey(DomainKind.SOURCE, OperationScope('test')), context,
+                            anchor or context.observations.streams[0].stream, selection)
 
-    def _observations(self):
-        observations, _ = derive([stream(0), audio()], frame(0, 0, 33) + frame(1, 10, nb_samples=1024))
-        return observations
+    def test_origin_requires_its_own_evidence(self):
+        """B2-I1: an origin over decoding off, a failed exit status or an incomplete pass is rejected."""
+        cases = {
+            'decoding off': observe(metadata_json(stream(0)), []),
+            'failed exit status': observe_decoded(metadata_json(stream(0)), frame(0, 0, 33), ALL, exit_status=1)[0],
+            'stopped pass': observe_decoded(metadata_json(stream(0)), frame(0, 0, 33), ALL, end=False)[0],
+            'unassigned records': observe_decoded(metadata_json(stream(0)), frame(0, 0, 33) + frame(5, 0, 33),
+                                                  ALL)[0],
+        }
+        for name, observations in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(ValueError):
+                    self.origin(DerivationContext(observations))
 
-    def test_position_arithmetic_and_domain(self):
-        first = self.sound.first
-        with self.assertRaises(ValueError):
-            dataclasses.replace(first, time=MediaTime(first.time.domain, first.time.seconds + 1))
-        with self.assertRaises(ValueError):
-            dataclasses.replace(first, time=MediaTime(DomainKey(DomainKind.SOURCE, OperationScope('x')),
-                                                      first.time.seconds))
+    def test_origin_selection_must_match_the_evidence(self):
+        with self.assertRaises(ValueError):  # the audio stream is not a candidate
+            self.origin(self.context, self.sound.stream, AnchorSelection.EXPLICIT)
+        with self.assertRaises(ValueError):  # a reference of another operation
+            self.origin(self.context, StreamRef(ObservationOperation.new(), 0), AnchorSelection.EXPLICIT)
+        with self.assertRaises(ValueError):  # the origin's domain may not reuse the operation's scope
+            SourceOrigin(DomainKey(DomainKind.SOURCE, self.context.operation.scope), self.context,
+                         self.video.stream, AnchorSelection.SINGLE_CANDIDATE)
+        valid = self.origin(self.context, self.video.stream, AnchorSelection.EXPLICIT)
+        self.assertIs(valid.anchor_first, self.observations.streams[0].get(Quantity.FIRST_PRESENTED_PTS))
 
-    def test_origin_scope_and_anchor_zero(self):
-        origin = self.result.origin
+    def test_origin_indeterminate_requires_an_indeterminate_origin(self):
         with self.assertRaises(ValueError):
-            dataclasses.replace(origin, domain=DomainKey(DomainKind.SOURCE, origin.operation.scope))
-        with self.assertRaises(ValueError):
-            dataclasses.replace(origin, anchor_first=self.sound.first.observation)
-        with self.assertRaises(ValueError):
-            SourceTimeDerivation(self.result.context, origin, (self.sound,))
+            OriginIndeterminate(self.context)
 
-    def test_difference_span_and_comparison_consistency(self):
-        with self.assertRaises(ValueError):
-            dataclasses.replace(self.sound, observed_difference=self.sound.observed_difference + 1)
-        with self.assertRaises(ValueError):
-            dataclasses.replace(self.sound, span=Fraction(0))
-        with self.assertRaises(ValueError):
-            dataclasses.replace(self.sound, duration_comparison=Fraction(0))
-        with self.assertRaises(ValueError):
-            dataclasses.replace(self.sound, first=Indeterminate(O.TERMINAL_UNAVAILABLE, self.sound.stream))
+    def test_derived_fields_cannot_be_supplied(self):
+        """B2-I2: streams, positions, durations and outcomes are computed, never accepted."""
+        cases = [
+            (self.result, {'streams': (self.sound,)}),                       # remove the anchor's stream
+            (self.result, {'streams': (self.video,)}),                       # remove the non-anchor stream
+            (self.sound, {'first': self.video.first}),                       # another stream's position
+            (self.sound, {'reported_duration': self.video.reported_duration}),
+            (self.sound, {'terminal': Indeterminate(O.TERMINAL_UNAVAILABLE, self.sound.stream,
+                                                    (Unknown(Quantity.MAX_PRESENTED_END,
+                                                             self.video.reported_duration.reason),))}),
+            (self.sound.first, {'observation': self.video.first.observation}),
+            (self.sound.first, {'time': self.video.first.time}),
+        ]
+        for value, change in cases:
+            with self.subTest(type(value).__name__, field=next(iter(change))):
+                with self.assertRaises((TypeError, ValueError)):  # the exception type varies by Python version
+                    dataclasses.replace(value, **change)
+                with self.assertRaises(TypeError):
+                    type(value)(*[getattr(value, f.name) for f in dataclasses.fields(value) if f.init], **change)
 
-    def test_stream_level_outcome_applies_to_every_position(self):
-        whole = Indeterminate(O.STREAM_UNAVAILABLE, self.sound.stream)
+    def test_references_must_belong_to_the_origins_observation_set(self):
+        other, _ = derive([stream(0), audio()], frame(0, 0, 33) + frame(1, 10, nb_samples=1024))
+        foreign = other.streams[1]  # equal content, another observation set and operation
         with self.assertRaises(ValueError):
-            dataclasses.replace(self.sound, first=whole, observed_difference=MissingEnds((whole,)),
-                                span=MissingEnds((whole,)))
+            StreamSourceTime(self.result.origin, foreign)
+        with self.assertRaises(ValueError):
+            SourcePosition(self.result.origin, foreign, Quantity.FIRST_PRESENTED_PTS)
+        with self.assertRaises(ValueError):
+            SourcePosition(self.result.origin, self.observations.streams[1], Quantity.FIRST_ENCOUNTERED_PTS)
 
-    def test_streams_ordered_and_of_this_origin(self):
-        with self.assertRaises(ValueError):
-            SourceTimeDerivation(self.result.context, self.result.origin, (self.sound, self.video))
-        with self.assertRaises(ValueError):
-            OriginIndeterminate(self.result.context, Indeterminate(O.FIRST_UNAVAILABLE, self.sound.stream))
-        with self.assertRaises(ValueError):
-            Indeterminate(O.ANCHOR_EMPTY)
+    def test_every_stream_is_present_and_computed_from_its_own_observations(self):
+        self.assertEqual([item.stream for item in self.result.streams],
+                         [observed.stream for observed in self.observations.streams])
+        for item, observed in zip(self.result.streams, self.observations.streams):
+            self.assertIs(item.observed, observed)
+            self.assertIs(item.reported_duration, observed.get(Quantity.DURATION))
+            self.assertIs(item.first.observation, observed.get(Quantity.FIRST_PRESENTED_PTS))
+        rebuilt = SourceTimeDerivation(self.result.origin)
+        self.assertEqual(rebuilt.streams, self.result.streams)
+
+    def test_unavailable_causes_are_the_streams_own_observations(self):
+        observations, result = derive([stream(0), audio(time_base=None)],
+                                      frame(0, 0, 33) + frame(1, 0, nb_samples=1024))
+        self.assertIs(result.streams[1].first.causes[0], observations.streams[1].get(Quantity.TIME_BASE))
+        observations, result = derive([stream(0), audio()], frame(0, 0, 33) + frame(1) + frame(1))
+        self.assertIs(result.streams[1].first.causes[0], observations.streams[1].get(Quantity.FIRST_PRESENTED_PTS))
+
+
+class ErrorMessagePrivacyTests(unittest.TestCase):
+    """B2-I3: rejections use fixed text and never echo the rejected value."""
+
+    SECRET = 'private-recording-name.mkv'
+
+    def assert_not_echoed(self, error_type, call):
+        with self.assertRaises(error_type) as caught:
+            call()
+        self.assertNotIn(self.SECRET, str(caught.exception))
+        self.assertNotIn('private', str(caught.exception))
+
+    def test_rejected_values_are_not_echoed(self):
+        observations, result = derive([stream(0)], frame(0, 0, 33))
+        self.assert_not_echoed(TypeError, lambda: derive_source_time(observations, self.SECRET))
+        self.assert_not_echoed(TypeError, lambda: derive_source_time(self.SECRET))
+        self.assert_not_echoed(ValueError, lambda: Indeterminate(self.SECRET))
+        self.assert_not_echoed(ValueError, lambda: Indeterminate(O.ANCHOR_EMPTY, self.SECRET))
+        self.assert_not_echoed(ValueError, lambda: DerivationContext(self.SECRET))
+        self.assert_not_echoed(ValueError, lambda: SourceOrigin(result.origin.domain, result.context, self.SECRET,
+                                                                AnchorSelection.EXPLICIT))
+        self.assert_not_echoed(ValueError, lambda: SourcePosition(result.origin, self.SECRET,
+                                                                  Quantity.FIRST_PRESENTED_PTS))
+        self.assert_not_echoed(KeyError, lambda: result.get(self.SECRET))
 
 
 class BoundaryTests(unittest.TestCase):
     def test_source_time_imports_only_its_owners(self):
         tree = ast.parse(Path(source_time.__file__).read_text())
         local = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.level == 1}
-        self.assertEqual(local, {'identity', 'media_observations', 'temporal'})
+        self.assertEqual(local, {'media_observations', 'temporal'})
         absolute = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         absolute |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.level == 0}
         self.assertEqual(absolute, {'dataclasses', 'enum', 'fractions'})
@@ -393,7 +449,7 @@ class RealFixtureSourceTimeTests(unittest.TestCase):
         return real.media.observe_stream_timing(self.dir / name, decode=ALL).observations
 
     def test_offsets_match_the_observed_first_presentations(self):
-        for name in ('F1.mkv', 'F2.mkv', 'F3.mkv', 'F4.mkv', 'F6.mp4'):
+        for name in ('F1.mkv', 'F2.mkv', 'F3.mkv', 'F4.mkv', 'F5.mkv', 'F6.mp4'):
             with self.subTest(name):
                 observations = self.observe(name)
                 result = derive_source_time(observations)

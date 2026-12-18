@@ -7,16 +7,19 @@ The derivation is pure. It reads one `StreamTimingObservations` and returns eith
 `SourceTimeDerivation`; it runs no provider, renders nothing, reads no plan and serializes nothing. Observation
 wrappers (`Measured`, `Inferred`, `Reported`, `Unknown`) are kept unchanged: they own qualifications and
 coordinates, and nothing derived here upgrades them.
+
+Result types keep immutable references to the observation set they were derived from, and compute every derived
+value from it at construction. A result therefore cannot hold a value that its own evidence contradicts: a position
+of another stream, a duration of another operation, or an origin whose decoded pass was incomplete (PR #43 review,
+B2-I1 and B2-I2). Error messages are fixed text and never echo a rejected value (B2-I3).
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from fractions import Fraction
 
-from .identity import EvidenceOutcome
 from .media_observations import (
-    CoordinateSystem, DecodeSelection, DecodedInclusion, FramePassCoverage, Inferred, Measured,
-    ObservationOperation, PassExecution, PassKind, PassRef, Quantity, Reported, StreamRef, StreamTimingObservations,
-    TimeBase, Unknown)
+    DecodeSelection, DecodedInclusion, FramePassCoverage, Inferred, Measured, PassExecution, Quantity, Reported,
+    StreamObservation, StreamRef, StreamTimingObservations, TimeBase, Unknown)
 from .temporal import DomainKey, DomainKind, MediaTime, OperationScope
 
 
@@ -42,10 +45,6 @@ ORIGIN_OUTCOMES = frozenset((
     O.ANCHOR_PASS_INCOMPLETE, O.ANCHOR_EMPTY, O.ANCHOR_PTS_UNAVAILABLE, O.TIME_BASE_UNUSABLE))
 # Outcomes that stand for a whole stream: every position of that stream carries the same one.
 STREAM_LEVEL_OUTCOMES = frozenset((O.STREAM_UNAVAILABLE, O.TIME_BASE_UNUSABLE))
-FIRST_OUTCOMES = STREAM_LEVEL_OUTCOMES | {O.FIRST_UNAVAILABLE}
-TERMINAL_OUTCOMES = STREAM_LEVEL_OUTCOMES | {O.TERMINAL_UNAVAILABLE}
-# Origin outcomes that concern one named stream (the anchor or the rejected selection).
-_ORIGIN_STREAM_OUTCOMES = ORIGIN_OUTCOMES - {O.NO_CANDIDATE_ANCHOR, O.AMBIGUOUS_ANCHOR}
 
 # The mapped quantities (B2-D4) and the observation wrapper each must arrive in.
 MAPPED_QUANTITIES = {
@@ -61,10 +60,9 @@ def _fail(message):
     raise ValueError(message)
 
 
-def _exact(value, what):
-    if type(value) is not Fraction:
-        _fail(f'Expected an exact Fraction for {what}, not {value!r}')
-    return value
+def _derived(**kwargs):
+    """A field computed at construction from the retained observations; never supplied by a caller."""
+    return field(init=False, **kwargs)
 
 
 class AnchorSelection(Enum):
@@ -80,22 +78,23 @@ class Tier(Enum):
 @dataclass(frozen=True)
 class Indeterminate:
     """A named outcome in place of a value, with the observations that caused it, kept unchanged. `stream` is the
-    stream it concerns, or None for an origin outcome that concerns no single stream."""
+    stream it concerns, or None for an origin outcome that concerns no single stream. The derivation builds these
+    from its own observation set; a result type never accepts one from a caller."""
     outcome: SourceTimeOutcome
     stream: StreamRef = None
     causes: tuple = ()
 
     def __post_init__(self):
         if not isinstance(self.outcome, SourceTimeOutcome):
-            _fail(f'Expected a SourceTimeOutcome, not {self.outcome!r}')
+            _fail('Expected a SourceTimeOutcome')
         if self.stream is not None and not isinstance(self.stream, StreamRef):
             _fail('Expected a StreamRef or None for the stream an outcome concerns')
         if type(self.causes) is not tuple or not all(isinstance(cause, _CAUSE_TYPES) for cause in self.causes):
             _fail('Expected a tuple of observations as the causes of an outcome')
         if self.stream is None and self.outcome not in {O.NO_CANDIDATE_ANCHOR, O.AMBIGUOUS_ANCHOR}:
-            _fail(f'{self.outcome.value} concerns one stream, which must be named')
+            _fail('This outcome concerns one stream, which must be named')
         if self.stream is not None and self.outcome in {O.NO_CANDIDATE_ANCHOR, O.AMBIGUOUS_ANCHOR}:
-            _fail(f'{self.outcome.value} concerns no single stream')
+            _fail('This outcome concerns no single stream')
 
 
 @dataclass(frozen=True)
@@ -112,84 +111,72 @@ class MissingEnds:
             _fail('Missing ends belong to one stream')
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class DerivationContext:
-    """What every derived value carries from the observation set: the operation, the observing tool version
-    (text, or the Unknown that Provenance permits), the evidence outcome as given, and the decoded pass's selection,
-    execution and coverage, so that their limits stay visible on the result. `match` means only that size and
-    modification time agreed before and after the passes (B-C3)."""
-    operation: ObservationOperation
-    tool_version: object
-    evidence_outcome: EvidenceOutcome
-    decode_selection: DecodeSelection
-    decoded_execution: PassExecution = None
-    decoded_coverage: FramePassCoverage = None
+    """The observation set a derivation reads, retained by reference (never copied). Everything a derived value
+    carries from it is read through it: the operation, the observing tool version (text, or the Unknown that
+    Provenance permits), the evidence outcome as given, and the decoded pass's selection, execution and coverage.
+    `match` means only that size and modification time agreed before and after the passes (B-C3). Equal only to
+    itself."""
+    observations: StreamTimingObservations = field(repr=False)
 
     def __post_init__(self):
-        if not isinstance(self.operation, ObservationOperation):
-            _fail('Expected an ObservationOperation for a derivation context')
-        version = self.tool_version
-        if not ((type(version) is str and version)
-                or (isinstance(version, Unknown) and version.quantity is Quantity.TOOL_VERSION)):
-            _fail('Expected nonempty text or an Unknown tool_version as a tool version')
-        if not isinstance(self.evidence_outcome, EvidenceOutcome):
-            _fail('Expected an EvidenceOutcome')
-        if not isinstance(self.decode_selection, DecodeSelection):
-            _fail('Expected a DecodeSelection')
-        decoded = PassRef(self.operation, PassKind.DECODED)
-        if self.decoded_execution is not None and (
-                not isinstance(self.decoded_execution, PassExecution) or self.decoded_execution.pass_ref != decoded):
-            _fail("Expected this operation's decoded PassExecution or None")
-        if self.decoded_coverage is not None and (
-                not isinstance(self.decoded_coverage, FramePassCoverage) or self.decoded_coverage.pass_ref != decoded):
-            _fail("Expected this operation's FramePassCoverage or None")
+        if not isinstance(self.observations, StreamTimingObservations):
+            _fail('Expected StreamTimingObservations for a derivation context')
 
-    @classmethod
-    def of(cls, observations):
-        return cls(observations.operation, observations.provenance.tool_version, observations.evidence_outcome,
-                   observations.decode_selection, observations.decoded_execution, observations.decoded_coverage)
+    operation = property(lambda self: self.observations.operation)
+    tool_version = property(lambda self: self.observations.provenance.tool_version)
+    evidence_outcome = property(lambda self: self.observations.evidence_outcome)
+    decode_selection = property(lambda self: self.observations.decode_selection)
+    decoded_execution = property(lambda self: self.observations.decoded_execution)
+    decoded_coverage = property(lambda self: self.observations.decoded_coverage)
 
-
-def _check_position_observation(observation, quantity, stream, what):
-    """B2-C1: the wrapper is the expected kind of observation of the expected quantity, on the expected stream's
-    decoded presentation timeline, with a usable time base."""
-    expected = MAPPED_QUANTITIES.get(quantity)
-    if expected is None:
-        _fail(f'{quantity!r} is not a mapped quantity')
-    if not isinstance(observation, expected) or observation.quantity is not quantity:
-        _fail(f'Expected a {expected.__name__} {quantity.label} for {what}')
-    coordinate = observation.coordinate
-    if coordinate.system is not CoordinateSystem.DECODED_PRESENTATION or coordinate.stream != stream:
-        _fail(f'{what} belongs to another stream or coordinate system')
-    if not observation.value.usable:
-        _fail(f'{what} has no usable time base')
+    def owns(self, observed):
+        """True when `observed` is one of this observation set's own stream observations (by identity)."""
+        return any(stream is observed for stream in self.observations.streams)
 
 
 @dataclass(frozen=True)
 class SourceOrigin:
     """Zero of one derivation's source coordinate: the anchor's first decoded presented pts. `domain` is fresh for
-    each derivation (B2-D2), so two derivations never share a domain, even with the same anchor; the operation and
+    each derivation (B2-D2), so two derivations never share a domain, even with the same anchor; the context and
     the anchor stay as provenance. The domain's scope is never serialized and is no asset, revision or stream
-    identity."""
+    identity. Construction re-runs the anchor selection and checks on the context, so an origin exists only where
+    its own evidence gives one (B2-I1)."""
     domain: DomainKey
-    operation: ObservationOperation
+    context: DerivationContext
     anchor: StreamRef
     selection: AnchorSelection
-    anchor_first: Measured
+    anchor_stream: StreamObservation = _derived(repr=False, compare=False)
 
     def __post_init__(self):
         if not isinstance(self.domain, DomainKey) or self.domain.kind is not DomainKind.SOURCE:
             _fail('Expected a source DomainKey for an origin')
-        if not isinstance(self.operation, ObservationOperation):
-            _fail('Expected an ObservationOperation for an origin')
-        if self.domain.scope is self.operation.scope:
+        if not isinstance(self.context, DerivationContext):
+            _fail('Expected a DerivationContext for an origin')
+        if self.domain.scope is self.context.operation.scope:
             _fail("An origin's domain has its own scope, not the observation operation's")
-        if not isinstance(self.anchor, StreamRef) or self.anchor.operation != self.operation:
-            _fail("Expected an anchor StreamRef of the origin's operation")
+        if not isinstance(self.anchor, StreamRef):
+            _fail('Expected a StreamRef as the anchor')
         if not isinstance(self.selection, AnchorSelection):
             _fail('Expected an AnchorSelection')
-        _check_position_observation(self.anchor_first, Quantity.FIRST_PRESENTED_PTS, self.anchor,
-                                    "the anchor's first presentation")
+        requested = self.anchor if self.selection is AnchorSelection.EXPLICIT else None
+        resolved = _resolve_origin(self.context, requested)
+        if isinstance(resolved, Indeterminate) or resolved != (self._find(), self.selection):
+            _fail("The context's observations do not give this origin")
+        object.__setattr__(self, 'anchor_stream', resolved[0])
+
+    def _find(self):
+        return next((stream for stream in self.context.observations.streams if stream.stream == self.anchor), None)
+
+    @property
+    def operation(self):
+        return self.context.operation
+
+    @property
+    def anchor_first(self):
+        """The anchor's own Measured first presented pts, unchanged."""
+        return self.anchor_stream.get(Quantity.FIRST_PRESENTED_PTS)
 
     @property
     def zero_seconds(self):
@@ -197,27 +184,42 @@ class SourceOrigin:
         return self.anchor_first.value.seconds
 
 
+def _check_member(origin, observed, what):
+    if not isinstance(origin, SourceOrigin):
+        _fail(f'Expected a SourceOrigin for {what}')
+    if not isinstance(observed, StreamObservation) or not origin.context.owns(observed):
+        _fail(f"Expected a stream observation of the origin's own observation set for {what}")
+
+
 @dataclass(frozen=True)
 class SourcePosition:
-    """One decoded presentation position mapped into its origin's source domain. The observation is kept as
-    recorded (`Ticks` or `RationalTicks` inside its Measured or Inferred wrapper); `time` is exact rational
-    seconds, t_source = p_s * b_s - p_a * b_a, never a provider tick type."""
+    """One decoded presentation position mapped into its origin's source domain, computed from the stream's own
+    observation of `quantity` (B2-C1: nothing can be substituted). The observation is kept as recorded (`Ticks` or
+    `RationalTicks` inside its Measured or Inferred wrapper); `time` is exact rational seconds,
+    t_source = p_s * b_s - p_a * b_a, never a provider tick type."""
     origin: SourceOrigin
-    stream: StreamRef
+    observed: StreamObservation = field(repr=False)
     quantity: Quantity
-    observation: object
-    time: MediaTime
+    observation: object = _derived()
+    time: MediaTime = _derived()
 
     def __post_init__(self):
-        if not isinstance(self.origin, SourceOrigin):
-            _fail('Expected a SourceOrigin for a source position')
-        if not isinstance(self.stream, StreamRef) or self.stream.operation != self.origin.operation:
-            _fail("Expected a StreamRef of the origin's operation for a source position")
-        _check_position_observation(self.observation, self.quantity, self.stream, 'a source position')
-        if not isinstance(self.time, MediaTime) or self.time.domain != self.origin.domain:
-            _fail("A source position is a MediaTime in its origin's domain")
-        if self.time.seconds != self.observation.value.seconds - self.origin.zero_seconds:
-            _fail('A source position is its observation minus the origin, exactly')
+        _check_member(self.origin, self.observed, 'a source position')
+        expected = MAPPED_QUANTITIES.get(self.quantity)
+        if expected is None:
+            _fail('Expected a mapped quantity for a source position')
+        if self.observed.decoded_inclusion is not DecodedInclusion.INCLUDED:
+            _fail('A stream that is not decoded has no source position')
+        observation = self.observed.get(self.quantity)
+        if not isinstance(observation, expected) or not observation.value.usable:
+            _fail('The stream has no usable value of this quantity')
+        object.__setattr__(self, 'observation', observation)
+        object.__setattr__(self, 'time', MediaTime(self.origin.domain,
+                                                   observation.value.seconds - self.origin.zero_seconds))
+
+    @property
+    def stream(self):
+        return self.observed.stream
 
     @property
     def tier(self):
@@ -225,96 +227,38 @@ class SourcePosition:
         return Tier.INFERRED if isinstance(self.observation, Inferred) else Tier.MEASURED
 
 
-def _check_slot(value, origin, stream, quantity, outcomes, what, *, allow_unknown=False):
-    if isinstance(value, SourcePosition):
-        if value.origin is not origin or value.stream != stream or value.quantity is not quantity:
-            _fail(f'{what} belongs to another origin, stream or quantity')
-    elif isinstance(value, Indeterminate):
-        if value.stream != stream or value.outcome not in outcomes:
-            _fail(f'{what} carries an outcome of another stream or kind')
-    elif allow_unknown and isinstance(value, Unknown):
-        if value.quantity is not quantity or (value.coordinate is not None and value.coordinate.stream != stream):
-            _fail(f'{what} keeps an unknown of another quantity or stream')
-    else:
-        _fail(f'Expected a SourcePosition or Indeterminate for {what}')
-
-
 @dataclass(frozen=True)
 class StreamSourceTime:
-    """One stream's positions in a determinate origin's domain (3.3.2).
+    """One stream's positions in a determinate origin's domain (3.3.2), all computed from the stream's own
+    observations at construction.
     - `first` and `terminal` are each a position or their own outcome (B-C1); `minimum` is a position, the
       observation's own Unknown, or a stream-level outcome.
     - `observed_difference` is terminal minus first in exact seconds, signed; a negative value is kept as a
       diagnostic (B2-D7). Without both ends it is the `MissingEnds`.
     - `span` is the difference when it is zero or positive; `negative_observed_difference` when it is negative;
       otherwise the `MissingEnds`. It is not the stream's complete bounds and establishes no coverage.
-    - `reported_duration` is the stream's reported `duration` wrapper, unchanged. `duration_comparison` is
+    - `reported_duration` is this stream's own reported `duration` wrapper, unchanged. `duration_comparison` is
       `reported_duration_minus_span` (signed; a negative value is a valid discrepancy, B2-C3) when both exist, the
       reason no valid span exists when the duration is reported but the span is not, and None when no usable
       duration was reported. A reported end is not observed, so no position comparison exists."""
     origin: SourceOrigin
-    stream: StreamRef
-    first: object
-    minimum: object
-    terminal: object
-    observed_difference: object
-    span: object
-    reported_duration: object
-    duration_comparison: object
+    observed: StreamObservation = field(repr=False)
+    first: object = _derived()
+    minimum: object = _derived()
+    terminal: object = _derived()
+    observed_difference: object = _derived()
+    span: object = _derived()
+    reported_duration: object = _derived()
+    duration_comparison: object = _derived()
 
     def __post_init__(self):
-        origin, stream = self.origin, self.stream
-        if not isinstance(origin, SourceOrigin):
-            _fail('Expected a SourceOrigin for stream source time')
-        if not isinstance(stream, StreamRef) or stream.operation != origin.operation:
-            _fail("Expected a StreamRef of the origin's operation")
-        _check_slot(self.first, origin, stream, Quantity.FIRST_PRESENTED_PTS, FIRST_OUTCOMES, 'first')
-        _check_slot(self.terminal, origin, stream, Quantity.MAX_PRESENTED_END, TERMINAL_OUTCOMES, 'terminal')
-        _check_slot(self.minimum, origin, stream, Quantity.MIN_PRESENTED_PTS, STREAM_LEVEL_OUTCOMES, 'minimum',
-                    allow_unknown=True)
-        self._check_stream_level()
-        self._check_difference()
-        self._check_duration()
+        _check_member(self.origin, self.observed, 'stream source time')
+        for name, value in _stream_slots(self.origin, self.observed).items():
+            object.__setattr__(self, name, value)
 
-    def _check_stream_level(self):
-        """A stream-level outcome stands for every position of the stream at once."""
-        slots = (self.first, self.minimum, self.terminal)
-        levels = {slot.outcome for slot in slots if isinstance(slot, Indeterminate)
-                  and slot.outcome in STREAM_LEVEL_OUTCOMES}
-        if levels and not all(isinstance(slot, Indeterminate) and slot.outcome in levels for slot in slots):
-            _fail('A stream-level outcome applies to every position of the stream')
-        if len(levels) > 1:
-            _fail('A stream has at most one stream-level outcome')
-
-    def _check_difference(self):
-        first, terminal = self.first, self.terminal
-        if isinstance(first, SourcePosition) and isinstance(terminal, SourcePosition):
-            difference = _exact(self.observed_difference, 'an observed difference')
-            if difference != terminal.time.seconds - first.time.seconds:
-                _fail('The observed difference is terminal minus first, exactly')
-            if difference >= 0:
-                if self.span != difference or type(self.span) is not Fraction:
-                    _fail('A non-negative observed difference is the span')
-            elif not (isinstance(self.span, Indeterminate) and self.span.stream == self.stream
-                      and self.span.outcome is O.NEGATIVE_OBSERVED_DIFFERENCE):
-                _fail('A negative observed difference leaves the span negative_observed_difference')
-            return
-        missing = MissingEnds(tuple(end for end in (first, terminal) if isinstance(end, Indeterminate)))
-        if self.observed_difference != missing or self.span != missing:
-            _fail('Without both ends, the difference and span are the missing ends, first then terminal')
-
-    def _check_duration(self):
-        reported = self.reported_duration
-        if not (isinstance(reported, (Reported, Unknown)) and reported.quantity is Quantity.DURATION):
-            _fail("Expected the stream's reported duration wrapper (Reported or Unknown)")
-        if isinstance(reported, Unknown):
-            expected = None
-        elif type(self.span) is Fraction:
-            expected = reported.value - self.span
-        else:
-            expected = self.span
-        if self.duration_comparison != expected or type(self.duration_comparison) is not type(expected):
-            _fail('The duration comparison is reported duration minus a valid span, or why no valid span exists')
+    @property
+    def stream(self):
+        return self.observed.stream
 
     @property
     def offset(self):
@@ -325,52 +269,43 @@ class StreamSourceTime:
 
 @dataclass(frozen=True)
 class OriginIndeterminate:
-    """No origin: an origin outcome, with no domain and no mapped positions (B2-R3)."""
+    """No origin: the origin outcome its context's observations give for the requested anchor (None when none was
+    requested), with no domain and no mapped positions (B2-R3). Construction re-runs the selection and checks."""
     context: DerivationContext
-    outcome: Indeterminate
+    requested_anchor: StreamRef = None
+    outcome: Indeterminate = _derived()
 
     def __post_init__(self):
         if not isinstance(self.context, DerivationContext):
             _fail('Expected a DerivationContext')
-        if not isinstance(self.outcome, Indeterminate) or self.outcome.outcome not in ORIGIN_OUTCOMES:
-            _fail('Expected an origin outcome')
-        if self.outcome.stream is not None and self.outcome.stream.operation != self.context.operation \
-                and self.outcome.outcome is not O.INVALID_ANCHOR_SELECTION:
-            _fail("An origin outcome names a stream of the context's operation")
+        resolved = _resolve_origin(self.context, self.requested_anchor)
+        if not isinstance(resolved, Indeterminate):
+            _fail("The context's observations give a determinate origin")
+        object.__setattr__(self, 'outcome', resolved)
 
 
 @dataclass(frozen=True)
 class SourceTimeDerivation:
-    """A determinate origin and one `StreamSourceTime` per stream of the operation, in index order."""
-    context: DerivationContext
+    """A determinate origin and one `StreamSourceTime` per stream of its observation set, in index order, computed at
+    construction: no stream can be left out, added or replaced (B2-I2)."""
     origin: SourceOrigin
-    streams: tuple
+    streams: tuple = _derived()
 
     def __post_init__(self):
-        if not isinstance(self.context, DerivationContext):
-            _fail('Expected a DerivationContext')
-        if not isinstance(self.origin, SourceOrigin) or self.origin.operation != self.context.operation:
-            _fail("Expected a SourceOrigin of the context's operation")
-        if type(self.streams) is not tuple:
-            _fail('Expected a tuple of StreamSourceTime')
-        previous = -1
-        for item in self.streams:
-            if not isinstance(item, StreamSourceTime) or item.origin is not self.origin:
-                _fail("Expected StreamSourceTime items of this derivation's origin")
-            if item.stream.index <= previous:
-                _fail('Expected streams with unique indexes in increasing order')
-            previous = item.stream.index
-        anchor = next((item for item in self.streams if item.stream == self.origin.anchor), None)
-        if anchor is None:
-            _fail('The anchor is one of the derivation\'s streams')
-        if not isinstance(anchor.first, SourcePosition) or anchor.first.time.seconds != 0:
-            _fail("The anchor's own first presentation is at zero")
+        if not isinstance(self.origin, SourceOrigin):
+            _fail('Expected a SourceOrigin')
+        object.__setattr__(self, 'streams', tuple(
+            StreamSourceTime(self.origin, observed) for observed in self.origin.context.observations.streams))
+
+    @property
+    def context(self):
+        return self.origin.context
 
     def get(self, stream):
         for item in self.streams:
             if item.stream == stream:
                 return item
-        raise KeyError(stream)
+        raise KeyError('No stream of this derivation has that reference')
 
 
 # --- Derivation ----------------------------------------------------------------------------------------------
@@ -391,7 +326,7 @@ def _select_anchor(observations, anchor):
     streams = observations.streams
     if anchor is not None:
         if not isinstance(anchor, StreamRef):
-            raise TypeError(f'Expected a StreamRef or None as an explicit anchor, not {anchor!r}')
+            raise TypeError('Expected a StreamRef or None as an explicit anchor')
         match = next((stream for stream in streams if stream.stream == anchor), None)
         if match is None:
             return Indeterminate(O.INVALID_ANCHOR_SELECTION, anchor)
@@ -434,6 +369,11 @@ def _empty(stream):
     return None
 
 
+def _time_base_unusable(stream):
+    """The stream's own time_base wrapper when it is not a usable TimeBase, else None."""
+    return None if isinstance(stream.time_base, TimeBase) else stream.get(Quantity.TIME_BASE)
+
+
 def _check_anchor(context, stream):
     ref = stream.stream
     if context.decode_selection is DecodeSelection.OFF or _excluded(stream):
@@ -444,24 +384,34 @@ def _check_anchor(context, stream):
     count = _empty(stream)
     if count is not None:
         return Indeterminate(O.ANCHOR_EMPTY, ref, (count,))
-    if not isinstance(stream.time_base, TimeBase):
-        return Indeterminate(O.TIME_BASE_UNUSABLE, ref, (stream.time_base,))
+    time_base = _time_base_unusable(stream)
+    if time_base is not None:
+        return Indeterminate(O.TIME_BASE_UNUSABLE, ref, (time_base,))
     first = stream.get(Quantity.FIRST_PRESENTED_PTS)
     if isinstance(first, Unknown) or not first.value.usable:
         return Indeterminate(O.ANCHOR_PTS_UNAVAILABLE, ref, (first,))
     return None
 
 
+def _resolve_origin(context, anchor):
+    """The one origin rule, shared by the derivation and by result construction: (anchor stream observation,
+    AnchorSelection) when the origin is determinate, else the origin Indeterminate."""
+    selected = _select_anchor(context.observations, anchor)
+    if isinstance(selected, Indeterminate):
+        return selected
+    problem = _check_anchor(context, selected[0])
+    return selected if problem is None else problem
+
+
 def _position(origin, stream, quantity, outcome):
     observation = stream.get(quantity)
     if isinstance(observation, Unknown):
         return observation if outcome is None else Indeterminate(outcome, stream.stream, (observation,))
-    return SourcePosition(origin, stream.stream, quantity, observation,
-                          MediaTime(origin.domain, observation.value.seconds - origin.zero_seconds))
+    return SourcePosition(origin, stream, quantity)
 
 
-def _stream_source_time(origin, stream):
-    """One stream's positions. The anchor's checks have passed, so the shared decoded pass is complete."""
+def _stream_slots(origin, stream):
+    """One stream's derived fields. The origin exists, so the shared decoded pass is complete."""
     ref = stream.stream
     reported = stream.get(Quantity.DURATION)
     whole = None
@@ -469,8 +419,8 @@ def _stream_source_time(origin, stream):
         whole = Indeterminate(O.STREAM_UNAVAILABLE, ref, (stream.decoded_inclusion,))
     elif _empty(stream) is not None:
         whole = Indeterminate(O.STREAM_UNAVAILABLE, ref, (_empty(stream),))
-    elif not isinstance(stream.time_base, TimeBase):
-        whole = Indeterminate(O.TIME_BASE_UNUSABLE, ref, (stream.time_base,))
+    elif _time_base_unusable(stream) is not None:
+        whole = Indeterminate(O.TIME_BASE_UNUSABLE, ref, (_time_base_unusable(stream),))
     if whole is not None:
         first = minimum = terminal = whole
     else:
@@ -486,7 +436,8 @@ def _stream_source_time(origin, stream):
         comparison = None
     else:
         comparison = reported.value - span if type(span) is Fraction else span
-    return StreamSourceTime(origin, ref, first, minimum, terminal, difference, span, reported, comparison)
+    return {'first': first, 'minimum': minimum, 'terminal': terminal, 'observed_difference': difference,
+            'span': span, 'reported_duration': reported, 'duration_comparison': comparison}
 
 
 def derive_source_time(observations, anchor=None):
@@ -497,16 +448,10 @@ def derive_source_time(observations, anchor=None):
     calling this twice, even with the same anchor, gives two domains whose positions never compare."""
     if not isinstance(observations, StreamTimingObservations):
         raise TypeError('Expected StreamTimingObservations')
-    context = DerivationContext.of(observations)
-    selected = _select_anchor(observations, anchor)
-    if isinstance(selected, Indeterminate):
-        return OriginIndeterminate(context, selected)
-    stream, selection = selected
-    problem = _check_anchor(context, stream)
-    if problem is not None:
-        return OriginIndeterminate(context, problem)
+    context = DerivationContext(observations)
+    resolved = _resolve_origin(context, anchor)
+    if isinstance(resolved, Indeterminate):
+        return OriginIndeterminate(context, anchor)
+    stream, selection = resolved
     domain = DomainKey(DomainKind.SOURCE, OperationScope('source time'))
-    origin = SourceOrigin(domain, observations.operation, stream.stream, selection,
-                          stream.get(Quantity.FIRST_PRESENTED_PTS))
-    return SourceTimeDerivation(context, origin,
-                                tuple(_stream_source_time(origin, item) for item in observations.streams))
+    return SourceTimeDerivation(SourceOrigin(domain, context, stream.stream, selection))
