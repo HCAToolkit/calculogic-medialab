@@ -4,6 +4,7 @@ Covers acceptance criteria 1 (exact values, availability, accounting, grammar, c
 field contracts), 5 (metadata defects), 9 (value-level privacy) and 10a (bounded aggregator state); for the
 decoded pass (issue #33, PO-2), its criteria 1 (exact values, adjacency, availability, inputs, grammar), 9 and 10a.
 """
+import dataclasses
 import gc
 import json
 import sys
@@ -16,7 +17,7 @@ from calculogic_medialab.ffprobe_timing import (
 from calculogic_medialab.media_observations import (
     JSON_INTEGER, ContributingAudioFrame, ContributingFrame, DecodedInclusion, DecodeSelection, InferenceMethod,
     Inferred, Measured, ObservationError, ObservationOperation, ProviderText, Quantity, RationalTicks, Reported,
-    SkipReason, StopReason, StreamRef, Ticks, TimeBase, Unknown, UnknownReason)
+    RationalTickLength, SkipReason, StopReason, StreamRef, Ticks, TimeBase, Unknown, UnknownReason)
 from observation_support import (
     all_text, frame, metadata_json, observe, observe_decoded, packet, packets, stream, subtitle)
 
@@ -831,7 +832,7 @@ class DecodedInclusionCoverageTests(unittest.TestCase):
     def test_audio_quantities_exist_only_on_audio_streams(self):
         o = decoded([stream(0), aac(index=1)], [], ALL)
         self.assertEqual(len(o.stream(0).decoded), 9)
-        self.assertEqual(len(o.stream(1).decoded), 13)
+        self.assertEqual(len(o.stream(1).decoded), 15)  # PO-2 thirteen plus the slice C drift extrema
 
     def test_a_decoded_pass_needs_a_decoding_selection(self):
         interpreted = interpret_metadata(metadata_json(aac()), ObservationOperation.new())
@@ -1064,3 +1065,97 @@ class CadenceWiringTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DriftExtremaTests(unittest.TestCase):
+    """Slice C (issue #44, C-D6a and C-C2): the cumulative continuity drift extrema and their availability."""
+    EARLY, LATE = Q.CONTINUITY_MAX_EARLY_DRIFT, Q.CONTINUITY_MAX_LATE_DRIFT
+
+    def extrema(self, pts_values, time_base='1/1000', samples=1024, **options):
+        s = decoded([aac(time_base)], audio_frames(pts_values, samples), **options).stream(0)
+        return s, s.get(self.EARLY), s.get(self.LATE)
+
+    def assert_measured(self, pts_values, early, late, time_base='1/1000'):
+        s, e, l = self.extrema(pts_values, time_base)
+        for value, expected in ((e, early), (l, late)):
+            self.assertIsInstance(value, Measured)
+            self.assertEqual(value.value.value, Fraction(expected))
+            self.assertEqual(value.value.time_base, s.time_base)
+            self.assertEqual(value.qualification.records_contributing, len(pts_values))
+            self.assertEqual(value.qualification.records_skipped, 0)
+        return s
+
+    def assert_unknown(self, value_pair, reason):
+        for value in value_pair:
+            self.assertIsInstance(value, Unknown)
+            self.assertIs(value.reason, reason)
+
+    def test_a_single_frame_is_the_zero_baseline(self):
+        self.assert_measured([21], 0, 0)
+
+    def test_gapless_on_the_sample_lattice(self):
+        self.assert_measured([0, 1024, 2048, 3072], 0, 0, '1/48000')
+
+    def test_millisecond_rounding_stays_within_one_tick(self):
+        # 1024 samples at 48 kHz is 64/3 ms; rounded pts 21, 43, 64, 85 drift by 2/3, 1/3, 0.
+        self.assert_measured([21, 43, 64, 85], 0, Fraction(2, 3))
+
+    def test_sub_tick_gaps_accumulate_without_breaks(self):
+        # The reviewer's stream: 22 ms steps, 2/3 ms gap per boundary, no break, 6 ms late after nine boundaries.
+        s = self.assert_measured([22 * k for k in range(10)], 0, 6)
+        self.assertEqual(s.get(Q.CONTINUITY_BREAKS).value, 0)
+
+    def test_drift_that_cancels_keeps_its_extreme(self):
+        # Six 22 ms steps (+4 ms) then twelve 21 ms steps (-4 ms): zero net drift, 4 ms late at its extreme.
+        pts = [22 * k for k in range(7)]
+        pts += [pts[-1] + 21 * k for k in range(1, 13)]
+        s = self.assert_measured(pts, 0, 4)
+        self.assertEqual(s.get(Q.CONTINUITY_BREAKS).value, 0)
+
+    def test_early_drift(self):
+        self.assert_measured([21 * k for k in range(7)], 2, 0)  # each 21 ms step is 1/3 ms early
+
+    def test_incomplete_pass_is_failed(self):
+        _, e, l = self.extrema([0, 21, 43], exit_status=1)
+        self.assert_unknown((e, l), UnknownReason.FAILED)
+
+    def test_no_frames_is_insufficient_records(self):
+        _, e, l = self.extrema([])
+        self.assert_unknown((e, l), UnknownReason.INSUFFICIENT_RECORDS)
+
+    def test_untested_boundary_is_insufficient_records(self):
+        _, e, l = self.extrema([0, 'N/A', 43])
+        self.assert_unknown((e, l), UnknownReason.INSUFFICIENT_RECORDS)
+
+    def test_final_frame_without_samples_is_insufficient_records(self):
+        lines = frames(frame(0, 0, nb_samples=1024), frame(0, 21, nb_samples=1024), frame(0, 43))
+        s = decoded([aac()], lines).stream(0)
+        self.assert_unknown((s.get(self.EARLY), s.get(self.LATE)), UnknownReason.INSUFFICIENT_RECORDS)
+
+    def test_missing_inputs_are_input_unavailable_with_references(self):
+        s = decoded([aac('1/1000', None)], audio_frames([0, 21])).stream(0)
+        for quantity in (self.EARLY, self.LATE):
+            value = s.get(quantity)
+            self.assertIs(value.reason, UnknownReason.INPUT_UNAVAILABLE)
+            self.assertEqual(value.missing_inputs, ((s.stream, Q.SAMPLE_RATE),))
+
+    def test_video_streams_have_no_drift(self):
+        o = decoded([stream(0), aac(index=1)], [], ALL)
+        quantities = {value.quantity for value in o.stream(0).decoded}
+        self.assertFalse(quantities & {self.EARLY, self.LATE})
+
+    def replace_decoded(self, stream_observation, quantity, value):
+        decoded_values = tuple(value if v.quantity is quantity else v for v in stream_observation.decoded)
+        return dataclasses.replace(stream_observation, decoded=decoded_values)
+
+    def test_construction_rejects_inconsistent_extrema(self):
+        s, e, l = self.extrema([0, 21, 43])
+        failed = Unknown(self.LATE, UnknownReason.INSUFFICIENT_RECORDS, pass_ref=l.pass_ref)
+        with self.assertRaises(ObservationError):  # one measured, one unknown
+            self.replace_decoded(s, self.LATE, failed)
+        untested, _, _ = self.extrema([0, 'N/A', 43])
+        measured = dataclasses.replace(e, qualification=dataclasses.replace(e.qualification))
+        with self.assertRaises(ObservationError):  # measured although a boundary is untested
+            self.replace_decoded(self.replace_decoded(untested, self.EARLY, measured), self.LATE, measured)
+        with self.assertRaises(ObservationError):  # a negative drift is not a length
+            RationalTickLength(Fraction(-1, 3), MS)
