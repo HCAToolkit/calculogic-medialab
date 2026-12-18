@@ -138,24 +138,21 @@ class DerivationContext:
 
 @dataclass(frozen=True)
 class SourceOrigin:
-    """Zero of one derivation's source coordinate: the anchor's first decoded presented pts. `domain` is fresh for
-    each derivation (B2-D2), so two derivations never share a domain, even with the same anchor; the context and
-    the anchor stay as provenance. The domain's scope is never serialized and is no asset, revision or stream
+    """Zero of one derivation's source coordinate: the anchor's first decoded presented pts. `domain` is created by
+    construction and cannot be supplied (B2-D2, B2-I5): every origin, including one rebuilt from another with a
+    different anchor, has its own domain, so no two origins share one; the context and the anchor stay as
+    provenance. The domain's scope is never serialized and is no asset, revision or stream
     identity. Construction re-runs the anchor selection and checks on the context, so an origin exists only where
     its own evidence gives one (B2-I1)."""
-    domain: DomainKey
     context: DerivationContext
     anchor: StreamRef
     selection: AnchorSelection
+    domain: DomainKey = _derived()
     anchor_stream: StreamObservation = _derived(repr=False, compare=False)
 
     def __post_init__(self):
-        if not isinstance(self.domain, DomainKey) or self.domain.kind is not DomainKind.SOURCE:
-            _fail('Expected a source DomainKey for an origin')
         if not isinstance(self.context, DerivationContext):
             _fail('Expected a DerivationContext for an origin')
-        if self.domain.scope is self.context.operation.scope:
-            _fail("An origin's domain has its own scope, not the observation operation's")
         if not isinstance(self.anchor, StreamRef):
             _fail('Expected a StreamRef as the anchor')
         if not isinstance(self.selection, AnchorSelection):
@@ -165,6 +162,7 @@ class SourceOrigin:
         if isinstance(resolved, Indeterminate) or resolved != (self._find(), self.selection):
             _fail("The context's observations do not give this origin")
         object.__setattr__(self, 'anchor_stream', resolved[0])
+        object.__setattr__(self, 'domain', DomainKey(DomainKind.SOURCE, OperationScope('source time')))
 
     def _find(self):
         return next((stream for stream in self.context.observations.streams if stream.stream == self.anchor), None)
@@ -453,5 +451,4 @@ def derive_source_time(observations, anchor=None):
     if isinstance(resolved, Indeterminate):
         return OriginIndeterminate(context, anchor)
     stream, selection = resolved
-    domain = DomainKey(DomainKind.SOURCE, OperationScope('source time'))
-    return SourceTimeDerivation(SourceOrigin(domain, context, stream.stream, selection))
+    return SourceTimeDerivation(SourceOrigin(context, stream.stream, selection))

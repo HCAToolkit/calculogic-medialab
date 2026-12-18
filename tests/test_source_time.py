@@ -17,7 +17,7 @@ from calculogic_medialab.media_observations import (
 from calculogic_medialab.source_time import (
     AnchorSelection, DerivationContext, Indeterminate, MissingEnds, OriginIndeterminate, SourceOrigin,
     SourcePosition, SourceTimeDerivation, SourceTimeOutcome as O, StreamSourceTime, Tier, derive_source_time)
-from calculogic_medialab.temporal import DomainKey, DomainKind, OperationScope
+from calculogic_medialab.temporal import DomainKind
 from observation_support import frame, metadata_json, observe, observe_decoded, stream
 import test_stream_timing_observation as real
 
@@ -145,6 +145,34 @@ class AnchorAndDomainTests(unittest.TestCase):
         self.assertIsNot(first.origin.domain.scope, self.observations.operation.scope)
         self.assertIs(first.origin.domain.kind, DomainKind.SOURCE)
         self.assertIs(first.origin.operation, self.observations.operation)
+
+    def test_reanchoring_an_origin_creates_a_new_domain(self):
+        """B2-I5: replacing an origin's anchor gives a new origin with its own domain and zero."""
+        first = derive_source_time(self.observations, self.refs[0])
+        moved = dataclasses.replace(first.origin, anchor=self.refs[1])
+        rebuilt = SourceTimeDerivation(moved)
+        self.assertNotEqual(moved.domain, first.origin.domain)
+        self.assertEqual(rebuilt.get(self.refs[0]).offset, Fraction(-40, 1000))
+        self.assertEqual(first.get(self.refs[0]).offset, 0)
+        self.assertNotEqual(rebuilt.get(self.refs[0]).first.time.domain, first.get(self.refs[0]).first.time.domain)
+
+    def test_a_domain_cannot_be_supplied(self):
+        """B2-I5: the domain is computed; reusing another origin's domain is rejected."""
+        first = derive_source_time(self.observations, self.refs[0])
+        with self.assertRaises((TypeError, ValueError)):
+            dataclasses.replace(first.origin, anchor=self.refs[1], domain=first.origin.domain)
+        with self.assertRaises(TypeError):
+            SourceOrigin(first.origin.domain, first.context, self.refs[1], AnchorSelection.EXPLICIT)
+        with self.assertRaises(TypeError):
+            SourceOrigin(first.context, self.refs[1], AnchorSelection.EXPLICIT, domain=first.origin.domain)
+        unchanged = dataclasses.replace(first.origin)
+        self.assertNotEqual(unchanged.domain, first.origin.domain)
+
+    def test_rebuilding_from_the_same_origin_keeps_its_domain(self):
+        first = derive_source_time(self.observations, self.refs[0])
+        rebuilt = SourceTimeDerivation(first.origin)
+        self.assertIs(rebuilt.origin.domain, first.origin.domain)
+        self.assertEqual(rebuilt.get(self.refs[2]).first.time, first.get(self.refs[2]).first.time)
 
     def test_single_candidate_is_structural(self):
         _, result = derive([stream(0), audio()], frame(0, 0, 33) + frame(1, 0, nb_samples=1024))
@@ -317,8 +345,7 @@ class ConstructionTests(unittest.TestCase):
         self.context = self.result.context
 
     def origin(self, context, anchor=None, selection=AnchorSelection.SINGLE_CANDIDATE):
-        return SourceOrigin(DomainKey(DomainKind.SOURCE, OperationScope('test')), context,
-                            anchor or context.observations.streams[0].stream, selection)
+        return SourceOrigin(context, anchor or context.observations.streams[0].stream, selection)
 
     def test_origin_requires_its_own_evidence(self):
         """B2-I1: an origin over decoding off, a failed exit status or an incomplete pass is rejected."""
@@ -339,9 +366,6 @@ class ConstructionTests(unittest.TestCase):
             self.origin(self.context, self.sound.stream, AnchorSelection.EXPLICIT)
         with self.assertRaises(ValueError):  # a reference of another operation
             self.origin(self.context, StreamRef(ObservationOperation.new(), 0), AnchorSelection.EXPLICIT)
-        with self.assertRaises(ValueError):  # the origin's domain may not reuse the operation's scope
-            SourceOrigin(DomainKey(DomainKind.SOURCE, self.context.operation.scope), self.context,
-                         self.video.stream, AnchorSelection.SINGLE_CANDIDATE)
         valid = self.origin(self.context, self.video.stream, AnchorSelection.EXPLICIT)
         self.assertIs(valid.anchor_first, self.observations.streams[0].get(Quantity.FIRST_PRESENTED_PTS))
 
@@ -415,8 +439,7 @@ class ErrorMessagePrivacyTests(unittest.TestCase):
         self.assert_not_echoed(ValueError, lambda: Indeterminate(self.SECRET))
         self.assert_not_echoed(ValueError, lambda: Indeterminate(O.ANCHOR_EMPTY, self.SECRET))
         self.assert_not_echoed(ValueError, lambda: DerivationContext(self.SECRET))
-        self.assert_not_echoed(ValueError, lambda: SourceOrigin(result.origin.domain, result.context, self.SECRET,
-                                                                AnchorSelection.EXPLICIT))
+        self.assert_not_echoed(ValueError, lambda: SourceOrigin(result.context, self.SECRET, AnchorSelection.EXPLICIT))
         self.assert_not_echoed(ValueError, lambda: SourcePosition(result.origin, self.SECRET,
                                                                   Quantity.FIRST_PRESENTED_PTS))
         self.assert_not_echoed(KeyError, lambda: result.get(self.SECRET))
