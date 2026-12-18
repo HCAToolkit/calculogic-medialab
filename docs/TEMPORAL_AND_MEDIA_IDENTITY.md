@@ -151,6 +151,7 @@ Each `TimeRange` and each time point carries its domain key. Comparing or adding
 - Raw pts and time bases are never rewritten. The mapping is a recorded relation, not a transformation of observations.
 
 **Source domain per derivation (B2-D2, issue #42).** Each successful derivation maps into a fresh operation-local source domain (`DomainKey(SOURCE, scope)` with a new `OperationScope`), keeping the observation operation and the selected anchor as provenance.
+- The origin creates its domain when it is constructed; a caller cannot supply one. Every new origin, including one built from another by changing its anchor, has its own domain, while results rebuilt from one unchanged origin keep that origin's domain (PR #43 review, B2-I5).
 - Two derivations never share a domain, even from one observation operation with the same anchor; one operation with two video streams can give two derivations with different zeros. A caller that needs comparable positions uses one derivation.
 - Positions from different observation operations never compare; relating them needs revision identity (U4), which is not resolved here.
 - The scope is never serialized and is not an asset, revision or stream identity.
