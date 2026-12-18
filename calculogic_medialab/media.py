@@ -47,6 +47,23 @@ def inspect_media(source):
 probe_value = ffprobe_timing.probe_value
 
 
+def inspect_video_times(path):
+    """Exact presentation times in seconds of every packet of the first video stream of a rendered file, sorted by
+    presentation (slice C, C-D9 and C-C1). Used for output verification only, on a file this process rendered;
+    a missing or malformed time base or pts raises ValueError with fixed text."""
+    result = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+                             'stream=time_base:packet=pts', '-of', 'json', str(path)],
+                            capture_output=True, text=True, check=True)
+    data = json.loads(result.stdout)
+    streams, packets = data.get('streams'), data.get('packets', [])
+    if not isinstance(streams, list) or len(streams) != 1 or not isinstance(packets, list):
+        raise ValueError('Output video timestamps are unavailable')
+    time_base = probe_value(streams[0], 'time_base', label='Output video')
+    if any(not isinstance(p, dict) or type(p.get('pts')) is not int for p in packets):
+        raise ValueError('Output video packet without a presentation timestamp')
+    return tuple(sorted(p['pts'] * time_base for p in packets))
+
+
 def source_signature(source):
     stat = Path(source).stat()
     return {'size_bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}

@@ -8,7 +8,9 @@ from array import array
 from pathlib import Path
 from calculogic_medialab.editing import create_plan
 from calculogic_medialab.rendering import compile_render, render
+from calculogic_medialab.render_eligibility import eligible_render
 from calculogic_medialab.temporal import SourceRange
+import render_support as rs
 
 DESCRIPTIVE = {'title': 'Synthetic title', 'artist': 'Synthetic artist', 'comment': 'Synthetic comment'}
 FFMETADATA = ';FFMETADATA1\n' + ''.join(f'{k}={v}\n' for k, v in DESCRIPTIVE.items()) + (
@@ -50,7 +52,7 @@ class OutputMetadataPolicyTests(unittest.TestCase):
                 self.assertEqual(source['format']['tags'].get(key), value)
             self.assertEqual([s.get('tags', {}).get('language') for s in source['streams'] if s['codec_type'] == 'audio'], ['eng', 'fra'])
 
-            result = probe(render(create_plan(src, [SourceRange(0, 1000), SourceRange(2000, 3500)]), out)['format']['filename'])
+            result = probe(render(create_plan(src, [SourceRange(0, 1000), SourceRange(2000, 3500)]), out).probe['format']['filename'])
             self.assertEqual(result['chapters'], [])
             tags = result['format'].get('tags', {})
             for key in DESCRIPTIVE:
@@ -68,13 +70,10 @@ class OutputMetadataCommandTests(unittest.TestCase):
     """The fixture alone cannot tell explicit exclusion from incidental loss, so check the command too."""
 
     def test_render_command_disables_each_inherited_mapping_scope(self):
+        metadata, observed = rs.build(rs.standard())
+        plan = rs.plan((0, 1000))
         with tempfile.TemporaryDirectory() as d:
-            src = Path(d) / 'source'; src.touch()
-            plan = create_plan(src, [SourceRange(0, 1000)])
-            metadata = {'streams': [
-                {'index': 0, 'codec_type': 'video', 'r_frame_rate': '30/1', 'avg_frame_rate': '30/1', 'start_time': '0', 'duration': '4'},
-                {'index': 1, 'codec_type': 'audio', 'start_time': '0', 'duration': '4'}]}
-            args = compile_render(plan, Path(d) / 'out.mp4', metadata)
+            args = compile_render(plan, Path(d) / 'out.mp4', eligible_render(plan, metadata, observed))
             pairs = list(zip(args, args[1:]))
             for option in ('-map_metadata', '-map_metadata:s', '-map_chapters'):
                 self.assertIn((option, '-1'), pairs)

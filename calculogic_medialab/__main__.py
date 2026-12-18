@@ -34,7 +34,7 @@ def main():
             result = {'plan': args.output, 'expected_duration_ms': plan.duration_ms}
         elif args.command == 'render':
             plan = EditPlan.from_dict(json.loads(Path(args.plan).read_text(encoding='utf-8')))
-            result = render(plan, args.output)
+            result = render(plan, args.output).probe  # the realization record stays in memory (U1)
         else:
             result = import_whisper_ndjson(args.ndjson, args.source, args.sample_start_ms)
             write_new(args.output, result)

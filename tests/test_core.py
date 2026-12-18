@@ -8,7 +8,9 @@ from pathlib import Path
 from calculogic_medialab.temporal import SourceRange
 from calculogic_medialab.editing import create_plan, EditPlan
 from calculogic_medialab.transcription import import_whisper_ndjson
-from calculogic_medialab.rendering import render, compile_render
+from calculogic_medialab.render_eligibility import RejectionStep, RenderRejection, eligible_render
+from calculogic_medialab.rendering import render
+import render_support as rs
 from calculogic_medialab.media import probe_value
 
 
@@ -45,13 +47,10 @@ class CoreTests(unittest.TestCase):
             probe_value({'index': 0}, 'r')
 
     def test_undefined_frame_rate_is_rejected_by_render_eligibility(self):
-        with tempfile.TemporaryDirectory() as d:
-            f = Path(d) / 'source'; f.touch()
-            plan = create_plan(f, [SourceRange(0, 1000)])
-            video = {'index': 0, 'codec_type': 'video', 'r_frame_rate': '30/1', 'avg_frame_rate': '0/0', 'start_time': '0', 'duration': '4'}
-            audio = {'index': 1, 'codec_type': 'audio', 'start_time': '0', 'duration': '4'}
-            with self.assertRaisesRegex(ValueError, "invalid avg_frame_rate metadata: '0/0'"):
-                compile_render(plan, Path(d) / 'out.mp4', {'streams': [video, audio]})
+        metadata, observed = rs.build([rs.video(avg='0/0'), rs.audio()])
+        with self.assertRaises(RenderRejection) as caught:
+            eligible_render(rs.plan((0, 1000)), metadata, observed)
+        self.assertIs(caught.exception.step, RejectionStep.GRID)
 
     def test_transcript_offset(self):
         with tempfile.TemporaryDirectory() as d:
@@ -74,7 +73,7 @@ class CoreTests(unittest.TestCase):
             f = Path(d) / 'source.mp4'; o = Path(d) / 'result.mp4'
             subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=160x90:rate=30','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-f','lavfi','-i','sine=frequency=880:sample_rate=48000','-t','4','-map','0:v','-map','1:a','-map','2:a','-c:v','libx264','-c:a','aac',str(f)], check=True)
             p = create_plan(f, [SourceRange(0, 1000), SourceRange(2000, 3500)])
-            result = render(p, o)
+            result = render(p, o).probe
             self.assertEqual(len([s for s in result['streams'] if s['codec_type']=='audio']), 2)
             self.assertEqual(int(result['streams'][0]['nb_frames']),75)
             self.assertAlmostEqual(float(result['format']['duration']),2.5,delta=.03)
