@@ -266,5 +266,27 @@ The temporal and media identity contracts (issue #11, S5) are in [TEMPORAL_AND_M
 
 Source time origin and presentation extent (slice B1, issue #39; owner decision): U2 is decided as an anchor-stream origin ([TEMPORAL_AND_MEDIA_IDENTITY.md](TEMPORAL_AND_MEDIA_IDENTITY.md) 3.3.1, 3.3.2). The derivation is implemented by slice B2 (issue #42) as `source_time.py`, recorded under current implementation reality. Edit plan v1, `source_ms` and renderer eligibility are unchanged; combining streams' bounds and render realization belong to slice C.
 
+Render eligibility and realization for OBS recordings (slice C, issue #44; owner decision, target, not current runtime truth). This replaces the v1 bootstrap checks (30 fps, zero reported `start_time` and reported stream `duration`) with decisions from decoded observations. The full contract is the issue body. In outline:
+- **Ownership.**
+  - `render_eligibility.py`, a new module, is a pure decision: it takes a plan, the metadata and an observation result, and returns one `EligibleRender` or a fixed-text rejection. It imports only `source_time`, `presentation_cadence`, `media_observations` and `temporal`.
+  - `rendering.py` keeps command construction from that one result, output verification and the lifecycle: observe, eligibility, preflight, FFmpeg, source recheck, verify, publish.
+  - Publication, cleanup, no-overwrite and the CLI output are unchanged.
+- **Source evidence.**
+  - The renderer makes one decoded observation. Its evidence outcome must be `match`, and its initial local evidence must equal the plan's signature.
+  - The probe metadata must reconcile with the observation set.
+  - The source signature is checked again after FFmpeg and before publication.
+- **Eligibility.**
+  - The explicit video anchor is chosen after the disposition rule, and its first decoded presentation must be 0.
+  - Rates must be equal, and every keep boundary must be an exact grid point.
+  - Keeps must lie inside the uninterrupted video prefix: no departures, or one skip at the last frame.
+  - Per audio stream, the pass must be complete, with no breaks and no untested boundaries, drift extrema within `min(1 tick, 1 ms)`, a complete decoded sample count and an integer sample rate. Every keep must satisfy both end safeguards: the source samples exist, and the keep end is at or before the inferred terminal.
+- **Realization.**
+  - Input timestamps are kept as stored.
+  - Video is placed on one exact global grid after concatenation.
+  - Audio is selected by sample index on the stream's sample clock, after exactly the intended leading silence. A keep wholly before the audio is generated silence with no source sample range. Every sample position must be an integer; nothing is stretched, resampled or padded at the end.
+  - An in-memory realization record keeps the exact intended values.
+- **Verification** adds three checks: the video and audio stream durations within one frame, and every output video presentation timestamp exactly at `i/r`.
+- **Observation addition.** Decoded audio streams gain `continuity_max_early_drift` and `continuity_max_late_drift`. Both are nonnegative `RationalTickLength` extrema of the cumulative continuity gap, with the zero baseline included. Their availability is stated explicitly: `failed`, `input_unavailable` or `insufficient_records`. No existing observation changes meaning.
+
 ## Bootstrap limits
 Only one source per edit, 1–32 ordered keep intervals, 30 fps nominal input, H.264/AAC output, mono/stereo or other FFmpeg-supported audio layouts, no transitions, no vertical composition or direct transcription in CLI yet. Source signature (size + mtime) detects ordinary edits, not adversarial content changes. An input with incorrect nominal frame rate or variable timestamps needs a future frame-index verification path. The CLI is not a security sandbox. No public licensing decision is made.

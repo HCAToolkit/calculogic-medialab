@@ -190,6 +190,7 @@ Each `TimeRange` and each time point carries its domain key. Comparing or adding
 - **Numerical coincidence:** when every used stream passes v1 bootstrap eligibility and the anchor's first decoded presentation is 0, a v1 `source_ms` value and the adopted source coordinate denote the same time **after exact unit conversion** (`source_ms/1000` seconds, 3.6). For example, `source_ms` 1000 corresponds to 1 s; the raw numbers differ.
 - That coincidence is not an **established temporal relationship**. It does not prove that a v1 plan and the derived coordinate refer to the same presentation, because v1 eligibility checks only the reported `start_time` (1.3). No mapping between them is assumed.
 - Plan intent (what a plan asks for) and render realization (what a render produced) stay distinct. Slice C owns realization: leading silence, gaps and timestamp resets.
+- **Render-time binding (slice C, issue #44; owner decision, target).** At render time the renderer checks the coincidence on decoded observations instead of reported `start_time`. A v1 plan's `source_ms/1000` is used as the source coordinate only when the explicitly selected anchor's first decoded presentation is 0, and a plan over any other source is rejected. The plan contract and `source_ms` are unchanged. The binding is a render-time check, recorded in the render's in-memory realization record. It is not a mapping between domains.
 
 ### 3.3.2 Presentation extent and the duration fallback (slice B1, issue #39)
 
@@ -218,6 +219,7 @@ Per stream, in source coordinates (3.3.1):
 - **Tool version.** Extents carry the observing tool version as provenance; equality across versions is not assumed.
 - **Coverage.** Coverage is never inferred from a terminal position, from the observed span, from a duration comparison or from counts. An inferred terminal position establishes neither coverage nor render eligibility.
 - **Combining streams.** No policy here combines several streams' bounds into source bounds. That policy belongs to slice C, which knows which streams a render uses.
+- **Slice C (issue #44; owner decision, target).** Each keep must lie within the anchor's uninterrupted video prefix. For each audio stream, it must also satisfy both end safeguards: the requested source samples exist, and the keep end is at or before the inferred terminal presentation. A keep that starts before an audio stream's first presentation is realized with leading silence of exactly `max(0, min(keep_end, first) − keep_start)`. Nothing is realized as silence inside or after an audio stream's presentation. None of these conditions establishes coverage.
 
 ### 3.4 Frame rates and frame references
 
@@ -234,6 +236,10 @@ Per stream, in source coordinates (3.3.1):
   - Grid arithmetic is pure and lives with temporal.
   - Evidence that a grid applies to a stream comes from media inspection or a frame timestamp provider.
   - Whether a plan is renderable on a given grid is **renderer eligibility**, decided at render time against the probed stream. It is not edit-intent validation.
+  - Slice C (issue #44; owner decision, target) decides renderer eligibility from decoded observations and the PO-3 grid assessment of the anchor.
+    - Every keep boundary must be an exact grid point. Acceptance depends on the plan's actual boundaries; there is no supported-rate list.
+    - Frames must lie inside an uninterrupted prefix: either no departures, or a single skip at the last frame. Other patterns are rejected; frame timestamp tables stay out of scope.
+    - Selected frames are realized on the exact output grid, frame `i` at `i/r`, with no frame duplicated or dropped.
 
 ### 3.6 Conversion rules
 
