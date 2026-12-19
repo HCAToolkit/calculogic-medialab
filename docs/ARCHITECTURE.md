@@ -264,7 +264,7 @@ Render eligibility and realization for OBS recordings (slice C, issue #44; owner
   - `rendering.py` keeps command construction from that one result, output verification and the lifecycle: observe, eligibility, preflight, FFmpeg, verify, final source evidence check, publish.
   - Publication, cleanup, no-overwrite and the CLI output are unchanged.
 - **Source evidence.**
-  - The renderer makes one decoded observation. It must be of the plan's source locator, compared exactly as recorded, and its initial local evidence must equal the plan's signature; its evidence outcome must be `match`. The result holds that established binding, and command construction reads the source from it and nowhere else (PR #45 review C-I4). No persistent identity is introduced.
+  - The renderer makes one decoded observation. It must be of the plan's source locator, compared exactly as recorded, and its initial local evidence must equal the plan's signature; its evidence outcome must be `match`. The result holds that established binding, and command construction reads the source from it and nowhere else (PR #45 review C-I4). The binding is machine-local and is kept apart from the realization record, which holds no locator, path, file name or signature (PR #45 review C-I5), as `ObservationResult` keeps its local context apart from its observations. No persistent identity is introduced.
   - The probe metadata must reconcile with the observation set.
   - The source signature is checked again after output verification, immediately before publication (PR #45 review C-I4).
 - **Eligibility.**
@@ -277,7 +277,7 @@ Render eligibility and realization for OBS recordings (slice C, issue #44; owner
   - Video and each audio stream are selected and joined independently, video by frame index and audio by sample index, so no stream's stored timestamps size another's (PR #45 review C-I1). The global video grid and each audio sample clock are established afterwards.
   - Video is placed on one exact global grid. The output frame rate is stated explicitly, so every frame, the last one included, lasts one frame; selected frames are neither removed nor duplicated (PR #45 review C-I2).
   - Audio is selected by sample index on the stream's sample clock, after exactly the intended leading silence. A keep wholly before the audio is generated silence with no source sample range. Every sample position must be an integer; nothing is stretched, resampled or padded at the end.
-  - An in-memory realization record keeps the exact intended values.
+  - An in-memory realization record keeps the exact intended values. It is path-free: no locator, file name or source signature (C-I5).
 - **Verification** adds three checks: the video and audio stream durations within one frame, and every output video presentation timestamp exactly at `i/r`.
 - **Observation addition.** Decoded audio streams gain `continuity_max_early_drift` and `continuity_max_late_drift`. Both are nonnegative `RationalTickLength` extrema of the cumulative continuity gap, with the zero baseline included. Their availability is stated explicitly: `failed`, `input_unavailable` or `insufficient_records`. Construction enforces the complete mapping at the observation owners: `failed` exactly when the decoded pass did not complete (the observation set), each other reason exactly where its row applies, measured otherwise, and 0 and 0 for a measured single frame (PR #45 review C-I3). No existing observation changes meaning.
 
