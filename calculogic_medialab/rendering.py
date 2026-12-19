@@ -9,7 +9,7 @@ from . import publication
 from .identity import SizeMtimeEvidence
 from .media import inspect_media, inspect_video_times, observe_stream_timing, probe_value, source_signature
 from .media_observations import DecodeSelection
-from .render_eligibility import EligibleRender, eligible_render
+from .render_eligibility import EligibilityResult, EligibleRender, eligible_render
 
 
 # --- Realization (C-D7) ---------------------------------------------------------------------------------------
@@ -47,9 +47,9 @@ def _audio_filter(position, audio):
     return chains + [''.join(labels) + f'concat=n={len(labels)}:v=0:a=1,asetpts=N/SR/TB[aout{position}]']
 
 
-def compile_render(eligible, output, *, replace_reserved_output=False):
-    """Build the FFmpeg command from one EligibleRender, and only from it: the source is the established binding's
-    locator (PR #45 review C-I4). FFmpeg refuses existing outputs (-n) unless the output is a staging file this
+def compile_render(decided, output, *, replace_reserved_output=False):
+    """Build the FFmpeg command from one EligibilityResult, and only from it: the realization and the established
+    source binding's locator (PR #45 review C-I4, C-I5). FFmpeg refuses existing outputs (-n) unless the output is a staging file this
     process reserved exclusively (replace_reserved_output=True, -y).
 
     Input timestamps are kept as stored (-copyts). Video and each audio stream are realized independently (C-D7,
@@ -61,14 +61,15 @@ def compile_render(eligible, output, *, replace_reserved_output=False):
     last one included (PR #45 review C-I2: FFmpeg 7 setpts clears frame durations). It neither drops nor duplicates
     a frame here, because every frame reaches it at its own slot (pts N in a time base of one frame); output
     verification checks the frame count and every presentation time, and the tests check frame content."""
-    if not isinstance(eligible, EligibleRender):
-        raise TypeError('Expected an EligibleRender')
+    if not isinstance(decided, EligibilityResult):
+        raise TypeError('Expected an EligibilityResult')
+    eligible = decided.realization
     filters = [_video_filter(eligible.video)]
     for position, audio in enumerate(eligible.audio):
         filters += _audio_filter(position, audio)
     rate = eligible.video.rate
     args = ['ffmpeg', '-hide_banner', '-nostdin', '-y' if replace_reserved_output else '-n',
-            '-copyts', '-i', eligible.source.locator.path, '-filter_complex', ';'.join(filters)]
+            '-copyts', '-i', decided.source.locator.path, '-filter_complex', ';'.join(filters)]
     for label in ['[vout]', *(f'[aout{position}]' for position in range(len(eligible.audio)))]:
         args += ['-map', label]
     # Output metadata policy (docs/ARCHITECTURE.md): source chapters are in the source time domain and
@@ -178,7 +179,8 @@ def verify_output(expectations, output_probe, video_times):
 @dataclass(frozen=True)
 class RenderResult:
     """A published render: the verified output probe (its filename is the published path) and the in-memory
-    realization record (C-D8), which holds exact intended values only. Neither is serialized here (U1)."""
+    realization record (C-D8), which holds exact intended values only and is path-free (PR #45 review C-I5): the
+    source binding stays inside `render()`. Neither is serialized here (U1)."""
     probe: dict
     realization: EligibleRender
 
@@ -206,16 +208,16 @@ def render(plan, output, *, publication_mechanism=publication.HARD_LINK):
         raise ValueError('Source signature changed since plan creation')
     metadata = inspect_media(plan.source)
     observed = observe_stream_timing(plan.source, decode=DecodeSelection.ALL)
-    eligible = eligible_render(plan, metadata, observed)
-    expectations = derive_output_expectations(eligible)
+    decided = eligible_render(plan, metadata, observed)
+    expectations = derive_output_expectations(decided.realization)
     publication.check_capability(target, publication_mechanism)
     staged = publication.reserve_staging(target)
     try:
-        subprocess.run(compile_render(eligible, staged, replace_reserved_output=True), check=True)
+        subprocess.run(compile_render(decided, staged, replace_reserved_output=True), check=True)
         result = inspect_media(staged)
         verify_output(expectations, result, inspect_video_times(staged))
         # The final source evidence check, immediately before publication (PR #45 review C-I4).
-        if SizeMtimeEvidence(**source_signature(eligible.source.locator.path)) != eligible.source.evidence:
+        if SizeMtimeEvidence(**source_signature(decided.source.locator.path)) != decided.source.evidence:
             raise ValueError('Source signature changed during render')
         publication.publish(staged, target, publication_mechanism)  # commit point inside: the link
     except BaseException:  # includes KeyboardInterrupt; the staging name is ours, the destination is not
@@ -223,4 +225,4 @@ def render(plan, output, *, publication_mechanism=publication.HARD_LINK):
         raise
     # Publication links rather than copies, so the verified probe describes the published file.
     result['format']['filename'] = str(target)
-    return RenderResult(result, eligible)
+    return RenderResult(result, decided.realization)

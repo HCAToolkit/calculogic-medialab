@@ -14,14 +14,20 @@ import render_support as rs
 from calculogic_medialab.identity import FileLocator, SizeMtimeEvidence, SourceBinding
 from calculogic_medialab import render_eligibility
 from calculogic_medialab.render_eligibility import (
-    AudioSegment, EligibleRender, KeepBinding, PrefixCase, RejectionStep as Step, RenderRejection, eligible_render)
+    AudioSegment, EligibilityResult, EligibleRender, KeepBinding, PrefixCase, RejectionStep as Step, RenderRejection, eligible_render)
 from calculogic_medialab.rendering import compile_render, derive_output_expectations
 from calculogic_medialab.source_time import SourceTimeDerivation
 
 
-def decide(specs, *ranges, plan=None, metadata=None, **build):
+def decide_bound(specs, *ranges, plan=None, metadata=None, **build):
+    """The whole EligibilityResult: the realization record and the machine-local source binding."""
     probe, result = rs.build(specs, **build)
     return eligible_render(plan or rs.plan(*ranges), probe if metadata is None else metadata, result)
+
+
+def decide(specs, *ranges, **options):
+    """The path-free realization record of the decision."""
+    return decide_bound(specs, *ranges, **options).realization
 
 
 def video_pts(steps, period=256, start=0):
@@ -274,7 +280,7 @@ class CommandTests(unittest.TestCase):
 
     def test_graph_for_two_keeps_and_three_audio_offsets(self):
         streams = [rs.video(), rs.audio(1, first=1008), rs.audio(2, first=28800, frames=150), rs.audio(3, first=-1008)]
-        eligible = decide(streams, (0, 500), (1000, 2000))
+        eligible = decide_bound(streams, (0, 500), (1000, 2000))
         args = compile_render(eligible, Path('out.mp4'))
         graph = args[args.index('-filter_complex') + 1].split(';')
         self.assertEqual(graph, [
@@ -299,7 +305,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(reserved[3], '-y')
 
     def test_output_grid_time_base_is_one_frame(self):
-        eligible = decide([rs.video(rate='24/1', pts=video_pts([1] * 95, period=640)), rs.audio()], (0, 500))
+        eligible = decide_bound([rs.video(rate='24/1', pts=video_pts([1] * 95, period=640)), rs.audio()], (0, 500))
         args = compile_render(eligible, Path('out.mp4'))
         self.assertEqual(args[8].split(';')[0], "[0:0]select='between(n,0,11)',settb=1/24,setpts=N[vout]")
         self.assertIn(('-r', '24/1'), list(zip(args, args[1:])))
@@ -312,14 +318,42 @@ class CommandTests(unittest.TestCase):
 
     def test_command_reads_the_established_source_binding(self):
         # PR #45 review C-I4: the command's input is the binding eligibility established, not a separate argument.
-        eligible = decide(rs.standard())
-        self.assertEqual(eligible.source, SourceBinding(FileLocator(rs.LOCATOR), SizeMtimeEvidence(*rs.SIGNATURE)))
-        args = compile_render(eligible, Path('out.mp4'))
-        self.assertEqual(args[args.index('-i') + 1], eligible.source.locator.path)
+        decided = decide_bound(rs.standard())
+        self.assertEqual(decided.source, SourceBinding(FileLocator(rs.LOCATOR), SizeMtimeEvidence(*rs.SIGNATURE)))
+        args = compile_render(decided, Path('out.mp4'))
+        self.assertEqual(args[args.index('-i') + 1], decided.source.locator.path)
+        with self.assertRaises(TypeError):  # the realization record alone does not name the source
+            compile_render(decided.realization, Path('out.mp4'))
+
+    def test_realization_record_is_path_free(self):
+        # PR #45 review C-I5: the record holds no locator, file name or machine-local signature, in any field or
+        # in its representation. The binding stays in the EligibilityResult.
+        plan = rs.plan(signature=(4099, 1_712_345_678_901_234_567))
+        decided = decide_bound(rs.standard(), plan=plan, signature=(plan.size_bytes, plan.mtime_ns))
+        record = decided.realization
+        text = repr(record)
+        for leaked in (rs.LOCATOR, Path(rs.LOCATOR).name, Path(rs.LOCATOR).stem, str(Path(rs.LOCATOR).parent),
+                       str(plan.mtime_ns), str(plan.size_bytes)):
+            self.assertNotIn(leaked, text)
+        local = (SourceBinding, FileLocator, SizeMtimeEvidence)
+        seen, stack = set(), [record]
+        while stack:
+            value = stack.pop()
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            self.assertNotIsInstance(value, local)
+            if dataclasses.is_dataclass(value) and not isinstance(value, type):
+                stack.extend(getattr(value, f.name) for f in dataclasses.fields(value))
+            elif isinstance(value, (tuple, list)):
+                stack.extend(value)
+        self.assertEqual(decided.source.locator.path, rs.LOCATOR)  # the binding is still there to execute
 
     def test_consumers_accept_only_an_eligible_render(self):
         with self.assertRaises(TypeError):
             compile_render({'streams': []}, Path('out.mp4'))
+        with self.assertRaises(TypeError):
+            EligibilityResult({'streams': []}, SourceBinding(FileLocator(rs.LOCATOR)))
         with self.assertRaises(TypeError):
             derive_output_expectations({'streams': []})
 

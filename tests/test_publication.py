@@ -217,6 +217,9 @@ class RenderLifecycleTests(unittest.TestCase):
         self.assertEqual(result.probe['format']['filename'], str(self.out.resolve()))
         self.assertIsInstance(result.realization, EligibleRender)
         self.assertEqual(result.realization.video.frame_ranges, ((0, 60), (120, 210)))
+        text = repr(result.realization)  # PR #45 review C-I5: the returned record is path-free
+        for leaked in (self.plan.source, Path(self.plan.source).name, str(self.dir), str(self.plan.mtime_ns)):
+            self.assertNotIn(leaked, text)
         self.assertEqual(names(self.dir), ['out.mp4', 'source.mp4'])
         staged = Path(self.commands[0][-1])
         self.assertRegex(staged.name, r'^\.out\.partial-[0-9a-f]{12}\.mp4$')

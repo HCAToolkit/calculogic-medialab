@@ -2,8 +2,10 @@
 
 docs/ARCHITECTURE.md (render_eligibility.py) and TEMPORAL_AND_MEDIA_IDENTITY.md 3.3.1, 3.3.2 and 3.5 state the
 contract. `eligible_render` is the one decision: it takes a plan, the probe metadata and one observation result,
-and returns one `EligibleRender` or raises a `RenderRejection` with fixed text. Command construction, output
-expectations and the realization record all read that one result; none of them decides again.
+and returns one `EligibilityResult` or raises a `RenderRejection` with fixed text. The result pairs the path-free
+realization record (`EligibleRender`) with the machine-local source binding, as `ObservationResult` pairs its
+observations with its local context. Command construction, output expectations and the realization record all
+read that one result; none of them decides again.
 
 The decision is pure. It runs no provider, renders nothing and reads no file: the observation result already
 carries the source locator and evidence it compares with the plan. It imports only observation contracts and
@@ -121,10 +123,9 @@ class AudioRealization:
 @dataclass(frozen=True)
 class EligibleRender:
     """Everything render eligibility established for one plan and one observation result, and the in-memory
-    realization record (C-D8). It holds exact intended values only and never describes measured output.
-    `source` is the established binding (PR #45 review C-I4): the plan's locator and signature, which the
-    observation was checked against; command construction reads the source from it and nowhere else."""
-    source: SourceBinding             # the plan's locator and size/mtime evidence, matched by the observation
+    realization record (C-D8). It holds exact intended values only and never describes measured output. It is
+    path-free (PR #45 review C-I5): no locator, file name or source signature; those are machine-local and stay in
+    `EligibilityResult.source`."""
     keep: tuple                       # the plan's SourceRange values, in plan order
     derivation: SourceTimeDerivation  # the origin (anchor and its domain) and each stream's source positions
     binding: KeepBinding
@@ -149,11 +150,26 @@ class EligibleRender:
         return sum((ms_to_seconds(r.end_ms) - ms_to_seconds(r.start_ms) for r in self.keep), Fraction(0))
 
 
+@dataclass(frozen=True)
+class EligibilityResult:
+    """The pair the decision returns. `realization` is the path-free realization record; `source` is the
+    machine-local binding the observation was checked against (the plan's locator and size/mtime evidence,
+    PR #45 review C-I4), which only command construction and the final source check read. This result as a whole
+    is machine-local; only `realization` leaves the render."""
+    realization: EligibleRender
+    source: SourceBinding
+
+    def __post_init__(self):
+        if not isinstance(self.realization, EligibleRender) or not isinstance(self.source, SourceBinding):
+            raise TypeError('Expected an EligibleRender and a SourceBinding')
+
+
 # --- The decision ---------------------------------------------------------------------------------------------
 
 def eligible_render(plan, metadata, result):
     """Decide eligibility for `plan` (an edit plan v1) over the source `result` observed (an `ObservationResult`
-    from one decoded observation of every stream) and its probe `metadata`, in the rejection order of issue #44."""
+    from one decoded observation of every stream) and its probe `metadata`, in the rejection order of issue #44.
+    Returns an `EligibilityResult`."""
     if not isinstance(result, ObservationResult):
         raise TypeError('Expected an ObservationResult')
     observations = result.observations
@@ -175,7 +191,8 @@ def eligible_render(plan, metadata, result):
     frame_ranges = _frame_ranges(keep, rate, prefix)
     audio = tuple(_audio_segments(admitted, derivation, keep) for admitted in audio)
     video = VideoRealization(video_index, rate, grid_test, assessment, case, prefix, frame_ranges)
-    return EligibleRender(source, keep, derivation, KeepBinding.SOURCE_MS_AT_ANCHOR_ZERO, video, audio)
+    realization = EligibleRender(keep, derivation, KeepBinding.SOURCE_MS_AT_ANCHOR_ZERO, video, audio)
+    return EligibilityResult(realization, source)
 
 
 # Steps 1-3: source evidence and metadata (C-D1).

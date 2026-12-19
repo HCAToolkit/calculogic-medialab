@@ -36,7 +36,7 @@ def verify(probe, times=TIMES, expectations=EXPECTED):
 class OutputExpectationsTests(unittest.TestCase):
     def test_expectations_derive_from_the_eligible_render(self):
         metadata, observed = rs.build([rs.video(), rs.audio(1), rs.audio(2)])
-        eligible = eligible_render(rs.plan((0, 1000), (2000, 3500)), metadata, observed)
+        eligible = eligible_render(rs.plan((0, 1000), (2000, 3500)), metadata, observed).realization
         self.assertEqual(derive_output_expectations(eligible), OutputExpectations(
             video_frames=150, duration=Fraction(5, 2), frame_rate=Fraction(60), stream_types=('video', 'audio', 'audio')))
 

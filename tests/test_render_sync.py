@@ -16,8 +16,9 @@ import unittest
 from fractions import Fraction
 from pathlib import Path
 
-from calculogic_medialab.editing import create_plan
+from calculogic_medialab.editing import create_plan, plan_source_binding
 from calculogic_medialab.media import inspect_video_times
+from calculogic_medialab.render_eligibility import EligibilityResult
 from calculogic_medialab.rendering import compile_render, render
 from calculogic_medialab.temporal import SourceRange
 
@@ -112,13 +113,16 @@ class RenderSyncTests(unittest.TestCase):
             self.assertLessEqual(abs(Fraction(stream['duration']) - duration), Fraction(1, 60))
 
     def test_obs_like_keep_at_zero_and_inside_the_audio(self):
-        _, out, result = self.render('obs', (0, 500), (1000, 2000))
+        plan, out, result = self.render('obs', (0, 500), (1000, 2000))
         record = result.realization
         self.assertEqual(record.audio[0].first, Fraction(21, 1000))
         self.assertEqual([(s.leading_gap, s.leading_samples, s.source_samples) for s in record.audio[0].segments],
                          [(Fraction(21, 1000), 1008, (0, 22992)), (0, 0, (46992, 94992))])
         self.assertOnsets(out, 0, [Fraction(342, 1000), Fraction(842, 1000)])
         self.assertExactOutput(out, result, 90, Fraction(3, 2))
+        text = repr(record)  # PR #45 review C-I5: the returned record is path-free
+        for leaked in (plan.source, Path(plan.source).name, str(self.dir), str(plan.mtime_ns)):
+            self.assertNotIn(leaked, text)
 
     def test_plain_negative_offset(self):
         _, out, result = self.render('plain', (0, 2000))
@@ -150,14 +154,19 @@ class RenderSyncTests(unittest.TestCase):
         for name, keeps in (('three', ((0, 500), (1000, 2000))), ('late', ((0, 500), (500, 1000), (1000, 2000))),
                             ('late', ((500, 1000), (1000, 2000))), ('three', ((1000, 2000),))):
             with self.subTest(name=name, keeps=keeps):
-                _, out, result = self.render(name, *keeps)
+                plan, out, result = self.render(name, *keeps)
                 expected = [sum(s.sample_count for s in a.segments) for a in result.realization.audio]
-                self.assertEqual(self.pcm_samples(result, out), expected)
+                self.assertEqual(self.pcm_samples(plan, result, out), expected)
 
-    def pcm_samples(self, result, out):
+    @staticmethod
+    def bound(plan, result):
+        """The returned record is path-free (C-I5), so a test pairs it with the plan's binding to rebuild the graph."""
+        return EligibilityResult(result.realization, plan_source_binding(plan))
+
+    def pcm_samples(self, plan, result, out):
         """Render the same graph with PCM audio (AAC adds its own priming) and count the samples per stream."""
         pcm = out.with_suffix('.pcm.mkv')
-        args = compile_render(result.realization, pcm)
+        args = compile_render(self.bound(plan, result), pcm)
         args[args.index('aac')] = 'pcm_s16le'
         del args[args.index('-b:a'):args.index('-b:a') + 2]
         del args[args.index('-movflags'):args.index('-movflags') + 2]
@@ -168,9 +177,9 @@ class RenderSyncTests(unittest.TestCase):
         # PR #45 review C-I1. Six frames stored from 0 to 84 ms span 100.8 ms by concat's mean-duration rule, so one
         # combined concat padded each 100 ms keep's audio to it (48342 samples in place of 48000 on FFmpeg 6.1.1).
         keeps = tuple((200 * k, 200 * k + 100) for k in range(10))
-        _, out, result = self.render('deviating', *keeps)
+        plan, out, result = self.render('deviating', *keeps)
         self.assertEqual(result.realization.video.assessment.placement.name, 'WITHIN_ONE_TICK')
-        self.assertEqual(self.pcm_samples(result, out), [48000])
+        self.assertEqual(self.pcm_samples(plan, result, out), [48000])
         self.assertExactOutput(out, result, 60, Fraction(1))
 
     def test_selected_frames_are_neither_dropped_nor_duplicated(self):
@@ -178,9 +187,9 @@ class RenderSyncTests(unittest.TestCase):
         # lossless encode of the same graph is compared, frame by frame, with the source frames it selects.
         for name in ('obs', 'deviating'):
             with self.subTest(source=name):
-                _, out, result = self.render(name, (0, 500), (1000, 2000))
+                plan, out, result = self.render(name, (0, 500), (1000, 2000))
                 lossless = out.with_suffix('.lossless.mp4')
-                args = compile_render(result.realization, lossless)
+                args = compile_render(self.bound(plan, result), lossless)
                 args[args.index('-crf'):args.index('-crf') + 2] = ['-qp', '0']
                 run = subprocess.run(args[:1] + ['-progress', 'pipe:1'] + args[1:], check=True,
                                      capture_output=True, text=True)
