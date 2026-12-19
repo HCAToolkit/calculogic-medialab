@@ -106,6 +106,9 @@ class Quantity(Enum):
     CONTINUITY_TESTED_BOUNDARIES = ('continuity_tested_boundaries', QuantityKind.COUNT)
     CONTINUITY_UNTESTED_BOUNDARIES = ('continuity_untested_boundaries', QuantityKind.COUNT)
     CONTINUITY_BREAKS = ('continuity_breaks', QuantityKind.COUNT)
+    # Slice C (issue #44): extrema of the cumulative continuity gap, as nonnegative exact lengths in ticks.
+    CONTINUITY_MAX_EARLY_DRIFT = ('continuity_max_early_drift', QuantityKind.LENGTH)
+    CONTINUITY_MAX_LATE_DRIFT = ('continuity_max_late_drift', QuantityKind.LENGTH)
     # Presentation cadence (decoded pass, PO-3): included video streams only, in StreamObservation.cadence.
     CADENCE_TESTED_STEPS = ('cadence_tested_steps', QuantityKind.COUNT)
     CADENCE_UNTESTED_STEPS = ('cadence_untested_steps', QuantityKind.COUNT)
@@ -156,9 +159,13 @@ DECODED_QUANTITIES = (
     Quantity.FRAME_COUNT, Quantity.FIRST_PRESENTED_PTS, Quantity.LAST_PRESENTED_PTS, Quantity.MIN_PRESENTED_PTS,
     Quantity.MAX_PRESENTED_PTS, Quantity.NON_INCREASING_PRESENTED_PTS_COUNT, Quantity.TESTED_PRESENTED_PTS_PAIRS,
     Quantity.BEST_EFFORT_DIFFERS_COUNT, Quantity.MAX_PRESENTED_END)
+# Drift extrema (slice C, issue #44): D_k is the sum of the signed continuity gaps over boundaries 1..k, with D_0 = 0;
+# early drift is max(0, -min D_k), late drift max(0, max D_k). Measured only from a completed pass with every boundary
+# tested and every frame's pts and sample count usable, so they rest on the stream's whole decoded frame population.
+DRIFT_QUANTITIES = (Quantity.CONTINUITY_MAX_EARLY_DRIFT, Quantity.CONTINUITY_MAX_LATE_DRIFT)
 DECODED_AUDIO_QUANTITIES = DECODED_QUANTITIES + (
     Quantity.DECODED_SAMPLE_COUNT, Quantity.CONTINUITY_TESTED_BOUNDARIES, Quantity.CONTINUITY_UNTESTED_BOUNDARIES,
-    Quantity.CONTINUITY_BREAKS)
+    Quantity.CONTINUITY_BREAKS) + DRIFT_QUANTITIES
 # Decoded counts read directly from attributed records: available whenever records were attributed.
 DIRECT_DECODED_COUNTS = frozenset((
     Quantity.FRAME_COUNT, Quantity.NON_INCREASING_PRESENTED_PTS_COUNT, Quantity.TESTED_PRESENTED_PTS_PAIRS,
@@ -194,6 +201,7 @@ FRAME_POPULATION = frozenset((
 DECODED_INPUTS = (Quantity.SAMPLE_RATE, Quantity.TIME_BASE)
 GRID_INPUTS = (Quantity.R_FRAME_RATE, Quantity.AVG_FRAME_RATE, Quantity.TIME_BASE)
 DECLARED_INPUTS = {Quantity.CONTINUITY_BREAKS: DECODED_INPUTS, Quantity.MAX_PRESENTED_END: DECODED_INPUTS,
+                   **{quantity: DECODED_INPUTS for quantity in DRIFT_QUANTITIES},
                    **{quantity: GRID_INPUTS for quantity in GRID_QUANTITIES}}
 INPUT_DEPENDENT_QUANTITIES = frozenset(DECLARED_INPUTS)
 
@@ -510,8 +518,9 @@ class RationalTicks:
 
 @dataclass(frozen=True)
 class RationalTickLength:
-    """An exact non-negative rational length in ticks with a usable time base (PO-3): only the measured value of
-    grid_max_abs_residual. Not a position, never compared with one; a bare Fraction length means reported seconds."""
+    """An exact non-negative rational length in ticks with a usable time base: only the measured value of
+    grid_max_abs_residual (PO-3) and of the continuity drift extrema (slice C). Not a position, never compared with one;
+    a bare Fraction length means reported seconds."""
     value: Fraction
     time_base: TimeBase
 
@@ -539,12 +548,13 @@ class ProviderText:
 
 def _check_value(quantity, value, *, reported, inferred=False):
     """The kind rule: which value types each kind accepts. Lengths and counts are non-negative. RationalTicks is
-    accepted only for an inferred position, and RationalTickLength only for the measured grid_max_abs_residual."""
+    accepted only for an inferred position, and RationalTickLength only for the measured grid_max_abs_residual and
+    drift extrema."""
     kind = quantity.kind
     if kind is QuantityKind.POSITION:
         ok = isinstance(value, Ticks) or (reported and isinstance(value, Fraction)) or (
             inferred and isinstance(value, RationalTicks))
-    elif quantity is Quantity.GRID_MAX_ABS_RESIDUAL:  # only a measured residual (PO3-I2)
+    elif quantity is Quantity.GRID_MAX_ABS_RESIDUAL or quantity in DRIFT_QUANTITIES:  # measured only (PO3-I2)
         ok = isinstance(value, RationalTickLength) and not reported and not inferred
     elif kind is QuantityKind.LENGTH:
         ok = (isinstance(value, Ticks) and value.value >= 0) or (
@@ -1248,7 +1258,8 @@ class StreamObservation:
                 if value.reason not in _DECODED_UNKNOWN_REASONS:
                     _fail(f'Decoded {quantity.label} cannot be unknown as {value.reason.value}')
                 if value.reason is UnknownReason.INPUT_UNAVAILABLE and not (
-                        quantity is Quantity.CONTINUITY_BREAKS or (quantity is Quantity.MAX_PRESENTED_END and audio)):
+                        quantity is Quantity.CONTINUITY_BREAKS or quantity in DRIFT_QUANTITIES
+                        or (quantity is Quantity.MAX_PRESENTED_END and audio)):
                     _fail(f'Decoded {quantity.label} has no declared inputs, so it cannot be input_unavailable')
             if quantity.kind is QuantityKind.POSITION:
                 if value.coordinate is None or value.coordinate.system is not CoordinateSystem.DECODED_PRESENTATION:
@@ -1292,8 +1303,41 @@ class StreamObservation:
                 _fail('An audio max_presented_end rests on a sample_rate other than its stream\'s reported value')
         if audio:
             self._check_continuity(frame_count, missing)
+            self._check_drift(frame_count, missing)
         elif self.continuity_examples:
             _fail('Only an audio stream has continuity examples')
+
+    def _check_drift(self, frame_count, missing):
+        """Drift extrema (slice C, issue #44, C-C2): both measured or both unknown for one reason, by the complete
+        availability mapping, in its order. failed (the decoded pass did not complete) is accepted here and
+        required by the observation set, the narrowest owner that holds the pass execution; a stream without
+        frames is insufficient_records (the no-frame row above). With frames: input_unavailable when an input is
+        unknown, else insufficient_records when a boundary is untested or a frame has no usable pts or sample
+        count, else measured on every frame, and zero for a single frame (no boundary, only D_0 = 0)."""
+        early, late = (self.get(quantity) for quantity in DRIFT_QUANTITIES)
+        if type(early) is not type(late) or (isinstance(early, Unknown) and early.reason is not late.reason):
+            _fail('The drift extrema are both measured or both unknown for the same reason')
+        if frame_count == 0 or (isinstance(early, Unknown) and early.reason is UnknownReason.FAILED):
+            return
+        untested = self.get(Quantity.CONTINUITY_UNTESTED_BOUNDARIES)
+        samples = self.get(Quantity.DECODED_SAMPLE_COUNT)
+        first = self.get(Quantity.FIRST_PRESENTED_PTS)
+        usable = (untested.value == 0 and isinstance(samples, Measured) and samples.qualification.records_skipped == 0
+                  and isinstance(first, Measured) and first.qualification.records_skipped == 0)
+        expected = UnknownReason.INPUT_UNAVAILABLE if missing else None if usable else UnknownReason.INSUFFICIENT_RECORDS
+        if expected is not None:
+            if not isinstance(early, Unknown) or early.reason is not expected:
+                _fail(f'The drift extrema of this stream are unknown as {expected.value}')
+            return
+        if not isinstance(early, Measured):
+            _fail('The drift extrema are measured with every input known, every boundary tested and every frame usable')
+        for value in (early, late):
+            if value.qualification.records_contributing != frame_count:
+                _fail(f'{value.quantity.label} rests on every decoded frame of its stream')
+            if value.value.time_base != self.time_base:
+                _fail(f'{value.quantity.label} is in the stream\'s own time base')
+        if frame_count == 1 and (early.value.value or late.value.value):
+            _fail('The drift extrema of a single frame are zero')
 
     def _check_continuity(self, frame_count, missing):
         tested, untested, breaks = (self.get(quantity) for quantity in CONTINUITY_QUANTITIES)
@@ -1840,6 +1884,14 @@ class StreamTimingObservations:
                 if isinstance(value, Unknown) and value.reason is excluded:
                     _fail(f'{value.quantity.label} is {excluded.value} although the decoded pass '
                           f'{"completed" if completed else "did not complete"}')
+        if not completed:  # drift extrema (C-C2): failed first, whatever the records of the stream show
+            for stream in self.streams:
+                if stream.decoded_inclusion is DecodedInclusion.INCLUDED and stream.is_audio:
+                    for quantity in DRIFT_QUANTITIES:
+                        value = stream.get(quantity)
+                        if not isinstance(value, Unknown) or value.reason is not UnknownReason.FAILED:
+                            _fail(f'Stream {stream.stream.index}: {quantity.label} is failed when the decoded '
+                                  'pass did not complete')
 
     def stream(self, index):
         for stream in self.streams:

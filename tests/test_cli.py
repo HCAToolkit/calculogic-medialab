@@ -9,7 +9,9 @@ from pathlib import Path
 from unittest import mock
 from calculogic_medialab.__main__ import main
 from calculogic_medialab.editing import create_plan
+from calculogic_medialab.media import source_signature
 from calculogic_medialab.temporal import SourceRange
+import render_support as rs
 
 
 def run_cli(*argv):
@@ -70,13 +72,15 @@ class CliErrorContractTests(unittest.TestCase):
             src = Path(d) / 'source'; src.touch()
             plan_path = Path(d) / 'x.plan.json'
             plan_path.write_text(json.dumps(create_plan(src, [SourceRange(0, 1000)]).to_dict()))
-            # Substitute the probe result: a real file with 0/0 rate metadata is not portable to synthesize.
-            metadata = {'streams': [
-                {'index': 0, 'codec_type': 'video', 'r_frame_rate': '0/0', 'avg_frame_rate': '0/0', 'start_time': '0', 'duration': '4'},
-                {'index': 1, 'codec_type': 'audio', 'start_time': '0', 'duration': '4'}]}
-            with mock.patch('calculogic_medialab.rendering.inspect_media', return_value=metadata):
+            # Substitute the probe and the observation: a real file with 0/0 rates is not portable to synthesize.
+            signature = source_signature(src)
+            metadata, observed = rs.build(
+                [rs.video(rate='0/0', pts=[i * 256 for i in range(240)]), rs.audio()],
+                signature=(signature['size_bytes'], signature['mtime_ns']), source=str(src.resolve()))
+            with mock.patch('calculogic_medialab.rendering.inspect_media', return_value=metadata), \
+                    mock.patch('calculogic_medialab.rendering.observe_stream_timing', return_value=observed):
                 code, _, err = run_cli('render', str(plan_path), str(Path(d) / 'out.mp4'))
             self.assertEqual(code, 1)
-            self.assertIn("invalid r_frame_rate metadata: '0/0'", err)
+            self.assertEqual(err, 'Media Lab: Video r_frame_rate and avg_frame_rate must be reported and equal\n')
             self.assertTrue(err.startswith('Media Lab: '), err)
             self.assertFalse((Path(d) / 'out.mp4').exists())
