@@ -42,6 +42,15 @@ def make_source(path, offsets):
     subprocess.run(args, check=True)
 
 
+def make_deviating_source(path):
+    """Like an OBS-like source with one audio stream at +21 ms, but the video stores ms and every sixth frame is
+    stored one ms later than its floor: frames stay within one tick of their grid points (2/3 ms at most)."""
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=r=60:s=160x90:d=3', '-itsoffset', '0.042',
+                    '-f', 'lavfi', '-i', _burst_source(0)[:-4], '-map', '0', '-map', '1', '-vf',
+                    'settb=1/1000,setpts=floor(N*1000/60)+eq(mod(N\\,6)\\,5)', '-fps_mode', 'passthrough',
+                    '-enc_time_base:v', '1/1000', '-c:v', 'libx264', '-g', '60', '-c:a', 'aac', str(path)], check=True)
+
+
 def onsets(path, audio_index):
     """Burst onsets (s) of one audio stream of a rendered file, from silencedetect, as exact decimals."""
     run = subprocess.run(['ffmpeg', '-nostats', '-i', str(path), '-map', f'0:a:{audio_index}', '-af',
@@ -59,6 +68,13 @@ def sample_counts(path):
     return [sum(f['nb_samples'] for f in probe['frames'] if f.get('stream_index') == i) for i in audio]
 
 
+def frame_hashes(path):
+    """MD5 of every decoded video frame, in output order."""
+    run = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-map', '0:v:0', '-f', 'framemd5', '-'],
+                         capture_output=True, text=True, check=True)
+    return [line.rsplit(',', 1)[1].strip() for line in run.stdout.splitlines() if not line.startswith('#')]
+
+
 @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg tools unavailable')
 class RenderSyncTests(unittest.TestCase):
     @classmethod
@@ -69,6 +85,8 @@ class RenderSyncTests(unittest.TestCase):
                               ('three', ('0.042', '0.021', '0'))):
             cls.sources[name] = cls.dir / f'{name}.mkv'
             make_source(cls.sources[name], offsets)
+        cls.sources['deviating'] = cls.dir / 'deviating.mkv'
+        make_deviating_source(cls.sources['deviating'])
 
     @classmethod
     def tearDownClass(cls):
@@ -132,15 +150,48 @@ class RenderSyncTests(unittest.TestCase):
         for name, keeps in (('three', ((0, 500), (1000, 2000))), ('late', ((0, 500), (500, 1000), (1000, 2000))),
                             ('late', ((500, 1000), (1000, 2000))), ('three', ((1000, 2000),))):
             with self.subTest(name=name, keeps=keeps):
-                plan, out, result = self.render(name, *keeps)
-                pcm = out.with_suffix('.pcm.mkv')
-                args = compile_render(plan, pcm, result.realization)
-                args[args.index('aac')] = 'pcm_s16le'
-                del args[args.index('-b:a'):args.index('-b:a') + 2]
-                del args[args.index('-movflags'):args.index('-movflags') + 2]
-                subprocess.run(args, check=True, capture_output=True)
+                _, out, result = self.render(name, *keeps)
                 expected = [sum(s.sample_count for s in a.segments) for a in result.realization.audio]
-                self.assertEqual(sample_counts(pcm), expected)
+                self.assertEqual(self.pcm_samples(result, out), expected)
+
+    def pcm_samples(self, result, out):
+        """Render the same graph with PCM audio (AAC adds its own priming) and count the samples per stream."""
+        pcm = out.with_suffix('.pcm.mkv')
+        args = compile_render(result.realization, pcm)
+        args[args.index('aac')] = 'pcm_s16le'
+        del args[args.index('-b:a'):args.index('-b:a') + 2]
+        del args[args.index('-movflags'):args.index('-movflags') + 2]
+        subprocess.run(args, check=True, capture_output=True)
+        return sample_counts(pcm)
+
+    def test_video_timestamp_deviations_do_not_size_the_audio(self):
+        # PR #45 review C-I1. Six frames stored from 0 to 84 ms span 100.8 ms by concat's mean-duration rule, so one
+        # combined concat padded each 100 ms keep's audio to it (48342 samples in place of 48000 on FFmpeg 6.1.1).
+        keeps = tuple((200 * k, 200 * k + 100) for k in range(10))
+        _, out, result = self.render('deviating', *keeps)
+        self.assertEqual(result.realization.video.assessment.placement.name, 'WITHIN_ONE_TICK')
+        self.assertEqual(self.pcm_samples(result, out), [48000])
+        self.assertExactOutput(out, result, 60, Fraction(1))
+
+    def test_selected_frames_are_neither_dropped_nor_duplicated(self):
+        # PR #45 review C-I2: the stated output rate and constant-rate sync keep every selected frame once. A
+        # lossless encode of the same graph is compared, frame by frame, with the source frames it selects.
+        for name in ('obs', 'deviating'):
+            with self.subTest(source=name):
+                _, out, result = self.render(name, (0, 500), (1000, 2000))
+                lossless = out.with_suffix('.lossless.mp4')
+                args = compile_render(result.realization, lossless)
+                args[args.index('-crf'):args.index('-crf') + 2] = ['-qp', '0']
+                run = subprocess.run(args[:1] + ['-progress', 'pipe:1'] + args[1:], check=True,
+                                     capture_output=True, text=True)
+                progress = dict(line.split('=', 1) for line in run.stdout.splitlines() if '=' in line)
+                self.assertEqual((progress['dup_frames'], progress['drop_frames']), ('0', '0'))
+                source = frame_hashes(self.sources[name])
+                selected = [source[i] for start, end in result.realization.video.frame_ranges
+                            for i in range(start, end)]
+                self.assertEqual(len(selected), 90)
+                self.assertEqual(frame_hashes(lossless), selected)
+
 
 
 @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg tools unavailable')
@@ -153,6 +204,20 @@ class ThirtyFpsOutputGridTests(unittest.TestCase):
                             str(src)], check=True)
             render(create_plan(src, [SourceRange(0, 1000), SourceRange(2000, 3500)]), out)
             self.assertEqual(inspect_video_times(out), tuple(Fraction(i, 30) for i in range(75)))
+
+    def test_fractional_rate_with_compatible_boundaries(self):
+        # 30000/1001 fps. Plan v1 boundaries are whole multiples of 100 ms, and a grid point of this rate is a
+        # whole multiple of 1001 ms (30 frames), so the first compatible boundary after 0 is 100100 ms (3000 frames).
+        with tempfile.TemporaryDirectory() as d:
+            src, out = Path(d) / 'source.mp4', Path(d) / 'out.mp4'
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=32x32:rate=30000/1001',
+                            '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '101', '-c:v', 'libx264',
+                            '-preset', 'ultrafast', '-c:a', 'aac', str(src)], check=True)
+            result = render(create_plan(src, [SourceRange(0, 100100)]), out)
+            self.assertEqual(result.realization.video.rate, Fraction(30000, 1001))
+            self.assertEqual(result.realization.video.frame_ranges, ((0, 3000),))
+            self.assertEqual(inspect_video_times(out), tuple(Fraction(1001 * i, 30000) for i in range(3000)))
+            self.assertEqual(int(result.probe['streams'][0]['nb_frames']), 3000)
 
 
 if __name__ == '__main__':

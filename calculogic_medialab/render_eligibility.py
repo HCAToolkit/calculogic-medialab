@@ -6,8 +6,9 @@ and returns one `EligibleRender` or raises a `RenderRejection` with fixed text. 
 expectations and the realization record all read that one result; none of them decides again.
 
 The decision is pure. It runs no provider, renders nothing and reads no file: the observation result already
-carries the source evidence it compares with the plan. It imports only observation contracts and derivations
-(`media_observations`, `source_time`, `presentation_cadence`) and exact time values (`temporal`).
+carries the source locator and evidence it compares with the plan. It imports only observation contracts and
+derivations (`media_observations`, `source_time`, `presentation_cadence`), the source binding values (`identity`)
+and exact time values (`temporal`).
 
 Everything here is intent and conversion: exact positions, frame ranges and sample counts the renderer is to
 realize. Nothing here is a measurement of rendered output, and no condition here is a coverage claim.
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from enum import Enum
 from fractions import Fraction
 
+from .identity import FileLocator, SizeMtimeEvidence, SourceBinding
 from .media_observations import (
     DecodedInclusion, EvidenceOutcome, GridAnchor, GridExampleKind, GridRateSource, GridTest, Inferred, Measured,
     ObservationResult, Quantity, Reported)
@@ -26,7 +28,7 @@ from .temporal import ms_to_seconds
 
 class RejectionStep(Enum):
     """The rejection order of issue #44: the first failing step is the one reported."""
-    SIGNATURE = 1
+    SIGNATURE = 1  # the source binding: the plan's locator and size/mtime signature
     EVIDENCE = 2
     METADATA = 3
     STREAMS = 4
@@ -119,7 +121,10 @@ class AudioRealization:
 @dataclass(frozen=True)
 class EligibleRender:
     """Everything render eligibility established for one plan and one observation result, and the in-memory
-    realization record (C-D8). It holds exact intended values only and never describes measured output."""
+    realization record (C-D8). It holds exact intended values only and never describes measured output.
+    `source` is the established binding (PR #45 review C-I4): the plan's locator and signature, which the
+    observation was checked against; command construction reads the source from it and nowhere else."""
+    source: SourceBinding             # the plan's locator and size/mtime evidence, matched by the observation
     keep: tuple                       # the plan's SourceRange values, in plan order
     derivation: SourceTimeDerivation  # the origin (anchor and its domain) and each stream's source positions
     binding: KeepBinding
@@ -152,7 +157,7 @@ def eligible_render(plan, metadata, result):
     if not isinstance(result, ObservationResult):
         raise TypeError('Expected an ObservationResult')
     observations = result.observations
-    _check_source_evidence(plan, result)
+    source = _check_source_evidence(plan, result)
     _check_metadata(metadata, observations)
     video_index, audio_indexes = _select_streams(metadata)
     anchor = next(stream.stream for stream in observations.streams if stream.stream.index == video_index)
@@ -170,17 +175,22 @@ def eligible_render(plan, metadata, result):
     frame_ranges = _frame_ranges(keep, rate, prefix)
     audio = tuple(_audio_segments(admitted, derivation, keep) for admitted in audio)
     video = VideoRealization(video_index, rate, grid_test, assessment, case, prefix, frame_ranges)
-    return EligibleRender(keep, derivation, KeepBinding.SOURCE_MS_AT_ANCHOR_ZERO, video, audio)
+    return EligibleRender(source, keep, derivation, KeepBinding.SOURCE_MS_AT_ANCHOR_ZERO, video, audio)
 
 
 # Steps 1-3: source evidence and metadata (C-D1).
 
 def _check_source_evidence(plan, result):
-    initial = result.local.initial_evidence
-    if (initial.size_bytes, initial.mtime_ns) != (plan.size_bytes, plan.mtime_ns):
+    """Step 1 binds the observation to the plan's source: the same locator, compared exactly as recorded (no
+    filesystem lookup), and the same size and mtime when observation began. Step 2: unchanged while observed."""
+    binding = SourceBinding(FileLocator(plan.source), SizeMtimeEvidence(plan.size_bytes, plan.mtime_ns))
+    if result.local.locator != binding.locator:
+        _reject(RejectionStep.SIGNATURE, 'Observation is not of the plan source')
+    if result.local.initial_evidence != binding.evidence:
         _reject(RejectionStep.SIGNATURE, 'Source signature changed since plan creation')
     if result.observations.evidence_outcome is not EvidenceOutcome.MATCH:
         _reject(RejectionStep.EVIDENCE, 'Source changed or became unavailable while it was observed')
+    return binding
 
 
 def _check_metadata(metadata, observations):

@@ -76,7 +76,7 @@ class CliErrorContractTests(unittest.TestCase):
             signature = source_signature(src)
             metadata, observed = rs.build(
                 [rs.video(rate='0/0', pts=[i * 256 for i in range(240)]), rs.audio()],
-                signature=(signature['size_bytes'], signature['mtime_ns']))
+                signature=(signature['size_bytes'], signature['mtime_ns']), source=str(src.resolve()))
             with mock.patch('calculogic_medialab.rendering.inspect_media', return_value=metadata), \
                     mock.patch('calculogic_medialab.rendering.observe_stream_timing', return_value=observed):
                 code, _, err = run_cli('render', str(plan_path), str(Path(d) / 'out.mp4'))

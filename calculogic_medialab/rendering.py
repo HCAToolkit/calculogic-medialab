@@ -6,6 +6,7 @@ import subprocess
 from dataclasses import dataclass
 from fractions import Fraction
 from . import publication
+from .identity import SizeMtimeEvidence
 from .media import inspect_media, inspect_video_times, observe_stream_timing, probe_value, source_signature
 from .media_observations import DecodeSelection
 from .render_eligibility import EligibleRender, eligible_render
@@ -27,40 +28,55 @@ def _audio_segment_filter(stream_index, segment):
     return body
 
 
-def compile_render(plan, output, eligible, *, replace_reserved_output=False):
-    """Build the FFmpeg command from one EligibleRender. FFmpeg refuses existing outputs (-n) unless the output is a
-    staging file this process reserved exclusively (replace_reserved_output=True, -y).
+def _video_filter(video):
+    """The anchor's selected frames by decoded frame index, `n`, in one selection: no video concat, so no video
+    timestamp sizes any audio (PR #45 review C-I1). The output grid is set afterwards: a time base of one frame and
+    pts N, so output frame i is at exactly i/r whatever the stored pts within tolerance."""
+    selected = '+'.join(f'between(n,{start},{end - 1})' for start, end in video.frame_ranges)
+    rate = video.rate
+    return (f"[0:{video.stream_index}]select='{selected}',settb={rate.denominator}/{rate.numerator},setpts=N"
+            '[vout]')
 
-    Input timestamps are kept as stored (-copyts). Video frames are selected by decoded index; each segment starts
-    at 0, so concat sizes every segment by its selected frames rather than by stored positions (otherwise it pads
-    the audio of a keep that does not start at 0). After concatenation the frames are numbered in a time base of
-    one frame, so output frame i is at exactly i/r. Each audio segment
-    is exactly (e − s)·R samples by construction: no stretching, resampling or trailing padding."""
+
+def _audio_filter(position, audio):
+    """One audio stream: its segments, one per keep, joined by an audio-only concat, then the sample clock set
+    again on the joined stream (`asetpts=N/SR/TB`), so output sample n is at exactly n/R."""
+    labels = [f'[a{position}_{i}]' for i in range(len(audio.segments))]
+    chains = [_audio_segment_filter(audio.stream_index, segment) + label
+              for segment, label in zip(audio.segments, labels)]
+    return chains + [''.join(labels) + f'concat=n={len(labels)}:v=0:a=1,asetpts=N/SR/TB[aout{position}]']
+
+
+def compile_render(eligible, output, *, replace_reserved_output=False):
+    """Build the FFmpeg command from one EligibleRender, and only from it: the source is the established binding's
+    locator (PR #45 review C-I4). FFmpeg refuses existing outputs (-n) unless the output is a staging file this
+    process reserved exclusively (replace_reserved_output=True, -y).
+
+    Input timestamps are kept as stored (-copyts). Video and each audio stream are realized independently (C-D7,
+    PR #45 review C-I1): video frames by decoded index, audio by sample index, so neither's stored timestamps can
+    pad or trim the other. Each audio segment is exactly (e − s)·R samples by construction: no stretching,
+    resampling or trailing padding.
+
+    The output frame rate is stated (`-r`), and constant-rate sync gives every frame a duration of one frame, the
+    last one included (PR #45 review C-I2: FFmpeg 7 setpts clears frame durations). It neither drops nor duplicates
+    a frame here, because every frame reaches it at its own slot (pts N in a time base of one frame); output
+    verification checks the frame count and every presentation time, and the tests check frame content."""
     if not isinstance(eligible, EligibleRender):
         raise TypeError('Expected an EligibleRender')
-    video = eligible.video
-    filters, inputs = [], []
-    for i, (start, end) in enumerate(video.frame_ranges):
-        filters.append(f'[0:{video.stream_index}]trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS[v{i}]')
-        inputs.append(f'[v{i}]')
-        for j, audio in enumerate(eligible.audio):
-            filters.append(_audio_segment_filter(audio.stream_index, audio.segments[i]) + f'[a{i}_{j}]')
-            inputs.append(f'[a{i}_{j}]')
-    audio_outputs = [f'[aout{j}]' for j in range(len(eligible.audio))]
-    filters.append(''.join(inputs) + f'concat=n={len(video.frame_ranges)}:v=1:a={len(eligible.audio)}[vcat]'
-                   + ''.join(audio_outputs))
-    rate = video.rate
-    filters.append(f'[vcat]settb={rate.denominator}/{rate.numerator},setpts=N[vout]')
+    filters = [_video_filter(eligible.video)]
+    for position, audio in enumerate(eligible.audio):
+        filters += _audio_filter(position, audio)
+    rate = eligible.video.rate
     args = ['ffmpeg', '-hide_banner', '-nostdin', '-y' if replace_reserved_output else '-n',
-            '-copyts', '-i', plan.source, '-filter_complex', ';'.join(filters)]
-    for label in ['[vout]', *audio_outputs]:
+            '-copyts', '-i', eligible.source.locator.path, '-filter_complex', ';'.join(filters)]
+    for label in ['[vout]', *(f'[aout{position}]' for position in range(len(eligible.audio)))]:
         args += ['-map', label]
     # Output metadata policy (docs/ARCHITECTURE.md): source chapters are in the source time domain and
     # descriptive tags describe the source, so no scope is inherited (global, per-stream, chapters);
     # muxer/encoder tags may still appear.
     args += ['-map_metadata', '-1', '-map_metadata:s', '-1', '-map_chapters', '-1']
-    args += ['-fps_mode', 'passthrough', '-c:v', 'libx264', '-preset', 'fast', '-crf', '20', '-c:a', 'aac',
-             '-b:a', '192k', '-movflags', '+faststart', str(output)]
+    args += ['-r', f'{rate.numerator}/{rate.denominator}', '-fps_mode', 'cfr', '-c:v', 'libx264', '-preset', 'fast',
+             '-crf', '20', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', str(output)]
     return args
 
 
@@ -175,8 +191,8 @@ def render(plan, output, *, publication_mechanism=publication.HARD_LINK):
     """Render, verify and publish without overwriting; only verified output reaches `output`.
 
     Lifecycle (docs/ARCHITECTURE.md): one decoded observation of the source and one eligibility decision with
-    output expectations, then the publication capability preflight, then FFmpeg into a reserved staging file, the
-    source recheck, probe, verify and publish. Any failure or handled interruption before the commit point (the
+    output expectations, then the publication capability preflight, then FFmpeg into a reserved staging file, probe,
+    verify, the final source evidence check and publish. Any failure or handled interruption before the commit point (the
     successful publication link) removes the staging file and re-raises without creating `output`; after it,
     `output` holds the verified file and stays.
     """
@@ -195,11 +211,12 @@ def render(plan, output, *, publication_mechanism=publication.HARD_LINK):
     publication.check_capability(target, publication_mechanism)
     staged = publication.reserve_staging(target)
     try:
-        subprocess.run(compile_render(plan, staged, eligible, replace_reserved_output=True), check=True)
-        if source_signature(plan.source) != _signature(plan):
-            raise ValueError('Source signature changed during render')
+        subprocess.run(compile_render(eligible, staged, replace_reserved_output=True), check=True)
         result = inspect_media(staged)
         verify_output(expectations, result, inspect_video_times(staged))
+        # The final source evidence check, immediately before publication (PR #45 review C-I4).
+        if SizeMtimeEvidence(**source_signature(eligible.source.locator.path)) != eligible.source.evidence:
+            raise ValueError('Source signature changed during render')
         publication.publish(staged, target, publication_mechanism)  # commit point inside: the link
     except BaseException:  # includes KeyboardInterrupt; the staging name is ours, the destination is not
         publication.discard(staged)  # never raises, so the original error is what propagates

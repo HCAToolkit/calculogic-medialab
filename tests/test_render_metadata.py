@@ -73,7 +73,7 @@ class OutputMetadataCommandTests(unittest.TestCase):
         metadata, observed = rs.build(rs.standard())
         plan = rs.plan((0, 1000))
         with tempfile.TemporaryDirectory() as d:
-            args = compile_render(plan, Path(d) / 'out.mp4', eligible_render(plan, metadata, observed))
+            args = compile_render(eligible_render(plan, metadata, observed), Path(d) / "out.mp4")
             pairs = list(zip(args, args[1:]))
             for option in ('-map_metadata', '-map_metadata:s', '-map_chapters'):
                 self.assertIn((option, '-1'), pairs)

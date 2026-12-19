@@ -1308,27 +1308,36 @@ class StreamObservation:
             _fail('Only an audio stream has continuity examples')
 
     def _check_drift(self, frame_count, missing):
-        """Drift extrema (slice C, issue #44): both measured or both unknown for one reason, by the availability
-        mapping: failed (pass incomplete), input_unavailable (an input unknown), insufficient_records (no frame, an
-        untested boundary or a frame without a usable pts or sample count); measured on every frame."""
+        """Drift extrema (slice C, issue #44, C-C2): both measured or both unknown for one reason, by the complete
+        availability mapping, in its order. failed (the decoded pass did not complete) is accepted here and
+        required by the observation set, the narrowest owner that holds the pass execution; a stream without
+        frames is insufficient_records (the no-frame row above). With frames: input_unavailable when an input is
+        unknown, else insufficient_records when a boundary is untested or a frame has no usable pts or sample
+        count, else measured on every frame, and zero for a single frame (no boundary, only D_0 = 0)."""
         early, late = (self.get(quantity) for quantity in DRIFT_QUANTITIES)
         if type(early) is not type(late) or (isinstance(early, Unknown) and early.reason is not late.reason):
             _fail('The drift extrema are both measured or both unknown for the same reason')
-        if isinstance(early, Unknown):
+        if frame_count == 0 or (isinstance(early, Unknown) and early.reason is UnknownReason.FAILED):
             return
         untested = self.get(Quantity.CONTINUITY_UNTESTED_BOUNDARIES)
         samples = self.get(Quantity.DECODED_SAMPLE_COUNT)
         first = self.get(Quantity.FIRST_PRESENTED_PTS)
-        complete = (not missing and untested.value == 0 and isinstance(samples, Measured)
-                    and samples.qualification.records_skipped == 0 and isinstance(first, Measured)
-                    and first.qualification.records_skipped == 0)
-        if not complete:
-            _fail('The drift extrema are measured only with every boundary tested and every frame usable')
+        usable = (untested.value == 0 and isinstance(samples, Measured) and samples.qualification.records_skipped == 0
+                  and isinstance(first, Measured) and first.qualification.records_skipped == 0)
+        expected = UnknownReason.INPUT_UNAVAILABLE if missing else None if usable else UnknownReason.INSUFFICIENT_RECORDS
+        if expected is not None:
+            if not isinstance(early, Unknown) or early.reason is not expected:
+                _fail(f'The drift extrema of this stream are unknown as {expected.value}')
+            return
+        if not isinstance(early, Measured):
+            _fail('The drift extrema are measured with every input known, every boundary tested and every frame usable')
         for value in (early, late):
             if value.qualification.records_contributing != frame_count:
                 _fail(f'{value.quantity.label} rests on every decoded frame of its stream')
             if value.value.time_base != self.time_base:
                 _fail(f'{value.quantity.label} is in the stream\'s own time base')
+        if frame_count == 1 and (early.value.value or late.value.value):
+            _fail('The drift extrema of a single frame are zero')
 
     def _check_continuity(self, frame_count, missing):
         tested, untested, breaks = (self.get(quantity) for quantity in CONTINUITY_QUANTITIES)
@@ -1875,6 +1884,14 @@ class StreamTimingObservations:
                 if isinstance(value, Unknown) and value.reason is excluded:
                     _fail(f'{value.quantity.label} is {excluded.value} although the decoded pass '
                           f'{"completed" if completed else "did not complete"}')
+        if not completed:  # drift extrema (C-C2): failed first, whatever the records of the stream show
+            for stream in self.streams:
+                if stream.decoded_inclusion is DecodedInclusion.INCLUDED and stream.is_audio:
+                    for quantity in DRIFT_QUANTITIES:
+                        value = stream.get(quantity)
+                        if not isinstance(value, Unknown) or value.reason is not UnknownReason.FAILED:
+                            _fail(f'Stream {stream.stream.index}: {quantity.label} is failed when the decoded '
+                                  'pass did not complete')
 
     def stream(self, index):
         for stream in self.streams:

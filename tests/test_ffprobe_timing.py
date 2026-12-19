@@ -1159,3 +1159,42 @@ class DriftExtremaTests(unittest.TestCase):
             self.replace_decoded(self.replace_decoded(untested, self.EARLY, measured), self.LATE, measured)
         with self.assertRaises(ObservationError):  # a negative drift is not a length
             RationalTickLength(Fraction(-1, 3), MS)
+
+    def replace_drift(self, stream_observation, early, late):
+        """Both extrema replaced in one construction, so only the pair as a whole is checked."""
+        pair = {self.EARLY: early, self.LATE: late}
+        decoded_values = tuple(pair.get(v.quantity, v) for v in stream_observation.decoded)
+        return dataclasses.replace(stream_observation, decoded=decoded_values)
+
+    def own_measured(self, stream_observation, value):
+        """Measured extrema of `value` ticks, on the stream's own pass, qualification and time base."""
+        basis = stream_observation.get(Q.DECODED_SAMPLE_COUNT)
+        return tuple(Measured(q, RationalTickLength(Fraction(value), stream_observation.time_base), basis.pass_ref,
+                              basis.qualification) for q in (self.EARLY, self.LATE))
+
+    def test_construction_rejects_measured_drift_of_an_incomplete_pass(self):
+        # PR #45 review C-I3 (1): the set, which holds the decoded pass execution, requires failed first.
+        o = decoded([aac()], audio_frames([0, 21, 43]), exit_status=1)
+        measured = self.replace_drift(o.stream(0), *self.own_measured(o.stream(0), 0))  # the stream accepts it
+        with self.assertRaisesRegex(ObservationError, 'failed when the decoded pass did not complete'):
+            dataclasses.replace(o, streams=(measured,))
+
+    def test_construction_rejects_unknown_drift_with_complete_evidence(self):
+        # PR #45 review C-I3 (2): every input known, every boundary tested, every frame usable: measured only.
+        # (input_unavailable cannot be built here: it must name the stream's unknown inputs, and there are none.)
+        o = decoded([aac()], audio_frames([0, 21, 43]))
+        pass_ref = o.stream(0).get(self.EARLY).pass_ref
+        insufficient = (Unknown(q, UnknownReason.INSUFFICIENT_RECORDS, pass_ref=pass_ref) for q in (self.EARLY, self.LATE))
+        with self.assertRaisesRegex(ObservationError, 'measured with every input known'):
+            self.replace_drift(o.stream(0), *insufficient)
+        failed = self.replace_drift(o.stream(0), *(Unknown(q, UnknownReason.FAILED, pass_ref=pass_ref)
+                                                   for q in (self.EARLY, self.LATE)))  # the stream defers to the set
+        with self.assertRaisesRegex(ObservationError, 'failed although the decoded pass completed'):
+            dataclasses.replace(o, streams=(failed,))
+
+    def test_construction_rejects_nonzero_drift_of_a_single_frame(self):
+        # PR #45 review C-I3 (3): one frame has no boundary, so both extrema are the zero baseline D_0.
+        single, _, _ = self.extrema([21])
+        with self.assertRaisesRegex(ObservationError, 'single frame are zero'):
+            self.replace_drift(single, *self.own_measured(single, Fraction(1, 3)))
+        self.replace_drift(single, *self.own_measured(single, 0))  # the zero baseline itself constructs

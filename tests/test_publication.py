@@ -184,7 +184,7 @@ class RenderLifecycleTests(unittest.TestCase):
         self.out = self.dir / 'out.mp4'
         self.commands = []
         signature = source_signature(source)
-        self.source_probe, self.observed = rs.build(rs.standard(),
+        self.source_probe, self.observed = rs.build(rs.standard(), source=self.plan.source,
                                                     signature=(signature['size_bytes'], signature['mtime_ns']))
 
     def fake_ffmpeg(self, effect=None):
@@ -251,6 +251,23 @@ class RenderLifecycleTests(unittest.TestCase):
         self.assertFalse(self.out.exists())
         self.assertEqual(names(self.dir), ['source.mp4'])
 
+    def test_source_change_during_output_verification_is_never_published(self):
+        # PR #45 review C-I4: the final source evidence check runs after verification, just before publication.
+        source, calls = Path(self.plan.source), []
+
+        def times_then_change(path):
+            calls.append('verify')
+            source.write_bytes(b'synthetic source, changed while verifying')
+            return GOOD_VIDEO_TIMES
+        with mock.patch.object(rendering, 'inspect_video_times', side_effect=times_then_change), \
+                mock.patch.object(rendering.subprocess, 'run', side_effect=self.fake_ffmpeg()), \
+                mock.patch.object(rendering, 'inspect_media', side_effect=self.probe()), \
+                mock.patch.object(rendering, 'observe_stream_timing', return_value=self.observed), \
+                self.assertRaisesRegex(ValueError, '^Source signature changed during render$'):
+            render(self.plan, self.out)
+        self.assertEqual(calls, ['verify'])
+        self.assert_nothing_published_or_left()
+
     def test_interruption_cleans_up(self):
         def interrupt():
             raise KeyboardInterrupt
@@ -311,7 +328,7 @@ class RenderLifecycleTests(unittest.TestCase):
 
     def test_ineligible_source_fails_before_preflight_or_staging(self):
         signature = (self.plan.size_bytes, self.plan.mtime_ns)
-        self.source_probe, self.observed = rs.build([rs.video()], signature=signature)
+        self.source_probe, self.observed = rs.build([rs.video()], signature=signature, source=self.plan.source)
         with self.assertRaisesRegex(RenderRejection, 'one video stream'):
             self.render()
         self.assertEqual(self.commands, [])

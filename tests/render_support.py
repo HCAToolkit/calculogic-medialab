@@ -53,8 +53,8 @@ def standard(**audio_fields):
     return [video(), audio(**audio_fields)]
 
 
-def build(specs, *, signature=SIGNATURE, final=None, version='6.1.1', end=True):
-    """(probe metadata, ObservationResult). `final` is the after-pass evidence (default: equal to `signature`);
+def build(specs, *, signature=SIGNATURE, final=None, version='6.1.1', end=True, source=LOCATOR):
+    """(probe metadata, ObservationResult of the file at `source`). `final` is the after-pass evidence (default: equal to `signature`);
     a different one gives the mismatch outcome. `end=False` stops the decoded pass before its end."""
     initial = SizeMtimeEvidence(*signature)
     final = initial if final is None else SizeMtimeEvidence(*final)
@@ -63,7 +63,7 @@ def build(specs, *, signature=SIGNATURE, final=None, version='6.1.1', end=True):
     lines = [line for spec in specs for line in spec.lines]
     observations, _ = observe_decoded(metadata_json(*(spec.meta for spec in specs), version=version), lines,
                                       DecodeSelection.ALL, outcome=check.outcome, operation=operation, end=end)
-    local = LocalObservationContext(operation, FileLocator(LOCATOR), initial, final, check)
+    local = LocalObservationContext(operation, FileLocator(source), initial, final, check)
     return {'streams': [spec.probe for spec in specs]}, ObservationResult(observations, local)
 
 

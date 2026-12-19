@@ -11,6 +11,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import render_support as rs
+from calculogic_medialab.identity import FileLocator, SizeMtimeEvidence, SourceBinding
 from calculogic_medialab import render_eligibility
 from calculogic_medialab.render_eligibility import (
     AudioSegment, EligibleRender, KeepBinding, PrefixCase, RejectionStep as Step, RenderRejection, eligible_render)
@@ -120,6 +121,18 @@ class RejectionTests(unittest.TestCase):
     def test_1_plan_signature_differs_from_the_observed_source(self):
         self.assertRejected(Step.SIGNATURE, 'Source signature changed since plan creation', rs.standard(),
                             plan=rs.plan(signature=(1, 2)))
+
+    def test_1_observation_of_another_source_with_the_same_signature(self):
+        # PR #45 review C-I4: matching size and mtime do not bind an observation of a different locator.
+        other = str(Path(rs.LOCATOR).with_name('other-source.mkv'))
+        self.assertRejected(Step.SIGNATURE, 'Observation is not of the plan source', rs.standard(),
+                            plan=rs.plan(source=other))
+        self.assertNotIn(other, 'Observation is not of the plan source')
+
+    def test_1_locator_is_compared_before_the_signature(self):
+        other = str(Path(rs.LOCATOR).with_name('other-source.mkv'))
+        self.assertRejected(Step.SIGNATURE, 'Observation is not of the plan source', rs.standard(),
+                            plan=rs.plan(source=other, signature=(1, 2)))
 
     def test_2_source_changed_while_observed(self):
         self.assertRejected(Step.EVIDENCE, 'Source changed or became unavailable while it was observed',
@@ -262,31 +275,34 @@ class CommandTests(unittest.TestCase):
     def test_graph_for_two_keeps_and_three_audio_offsets(self):
         streams = [rs.video(), rs.audio(1, first=1008), rs.audio(2, first=28800, frames=150), rs.audio(3, first=-1008)]
         eligible = decide(streams, (0, 500), (1000, 2000))
-        args = compile_render(rs.plan(), Path('out.mp4'), eligible)
+        args = compile_render(eligible, Path('out.mp4'))
         graph = args[args.index('-filter_complex') + 1].split(';')
         self.assertEqual(graph, [
-            '[0:0]trim=start_frame=0:end_frame=30,setpts=PTS-STARTPTS[v0]',
+            "[0:0]select='between(n,0,29)+between(n,60,119)',settb=1/60,setpts=N[vout]",
             '[0:1]asetpts=N/SR/TB,atrim=start_sample=0:end_sample=22992,asetpts=N/SR/TB,adelay=delays=1008S:all=1[a0_0]',
-            '[0:2]asetpts=N/SR/TB,atrim=end_sample=1,volume=0,apad=whole_len=24000[a0_1]',
-            '[0:3]asetpts=N/SR/TB,atrim=start_sample=1008:end_sample=25008,asetpts=N/SR/TB[a0_2]',
-            '[0:0]trim=start_frame=60:end_frame=120,setpts=PTS-STARTPTS[v1]',
-            '[0:1]asetpts=N/SR/TB,atrim=start_sample=46992:end_sample=94992,asetpts=N/SR/TB[a1_0]',
+            '[0:1]asetpts=N/SR/TB,atrim=start_sample=46992:end_sample=94992,asetpts=N/SR/TB[a0_1]',
+            '[a0_0][a0_1]concat=n=2:v=0:a=1,asetpts=N/SR/TB[aout0]',
+            '[0:2]asetpts=N/SR/TB,atrim=end_sample=1,volume=0,apad=whole_len=24000[a1_0]',
             '[0:2]asetpts=N/SR/TB,atrim=start_sample=19200:end_sample=67200,asetpts=N/SR/TB[a1_1]',
-            '[0:3]asetpts=N/SR/TB,atrim=start_sample=49008:end_sample=97008,asetpts=N/SR/TB[a1_2]',
-            '[v0][a0_0][a0_1][a0_2][v1][a1_0][a1_1][a1_2]concat=n=2:v=1:a=3[vcat][aout0][aout1][aout2]',
-            '[vcat]settb=1/60,setpts=N[vout]'])
+            '[a1_0][a1_1]concat=n=2:v=0:a=1,asetpts=N/SR/TB[aout1]',
+            '[0:3]asetpts=N/SR/TB,atrim=start_sample=1008:end_sample=25008,asetpts=N/SR/TB[a2_0]',
+            '[0:3]asetpts=N/SR/TB,atrim=start_sample=49008:end_sample=97008,asetpts=N/SR/TB[a2_1]',
+            '[a2_0][a2_1]concat=n=2:v=0:a=1,asetpts=N/SR/TB[aout2]'])
         self.assertEqual(args[:9], ['ffmpeg', '-hide_banner', '-nostdin', '-n', '-copyts', '-i', rs.LOCATOR,
                                     '-filter_complex', args[8]])
         maps = [args[i + 1] for i, a in enumerate(args) if a == '-map']
         self.assertEqual(maps, ['[vout]', '[aout0]', '[aout1]', '[aout2]'])
-        self.assertIn(('-fps_mode', 'passthrough'), list(zip(args, args[1:])))
-        reserved = compile_render(rs.plan(), Path('out.mp4'), eligible, replace_reserved_output=True)
+        pairs = list(zip(args, args[1:]))
+        self.assertIn(('-r', '60/1'), pairs)
+        self.assertIn(('-fps_mode', 'cfr'), pairs)
+        reserved = compile_render(eligible, Path('out.mp4'), replace_reserved_output=True)
         self.assertEqual(reserved[3], '-y')
 
     def test_output_grid_time_base_is_one_frame(self):
         eligible = decide([rs.video(rate='24/1', pts=video_pts([1] * 95, period=640)), rs.audio()], (0, 500))
-        args = compile_render(rs.plan(), Path('out.mp4'), eligible)
-        self.assertTrue(args[8].endswith('[vcat]settb=1/24,setpts=N[vout]'))
+        args = compile_render(eligible, Path('out.mp4'))
+        self.assertEqual(args[8].split(';')[0], "[0:0]select='between(n,0,11)',settb=1/24,setpts=N[vout]")
+        self.assertIn(('-r', '24/1'), list(zip(args, args[1:])))
 
     def test_expectations_come_from_the_same_result(self):
         eligible = decide([rs.video(), rs.audio(1), rs.audio(2)])
@@ -294,9 +310,16 @@ class CommandTests(unittest.TestCase):
         self.assertEqual((expectations.video_frames, expectations.duration, expectations.frame_rate,
                           expectations.stream_types), (90, Fraction(3, 2), 60, ('video', 'audio', 'audio')))
 
+    def test_command_reads_the_established_source_binding(self):
+        # PR #45 review C-I4: the command's input is the binding eligibility established, not a separate argument.
+        eligible = decide(rs.standard())
+        self.assertEqual(eligible.source, SourceBinding(FileLocator(rs.LOCATOR), SizeMtimeEvidence(*rs.SIGNATURE)))
+        args = compile_render(eligible, Path('out.mp4'))
+        self.assertEqual(args[args.index('-i') + 1], eligible.source.locator.path)
+
     def test_consumers_accept_only_an_eligible_render(self):
         with self.assertRaises(TypeError):
-            compile_render(rs.plan(), Path('out.mp4'), {'streams': []})
+            compile_render({'streams': []}, Path('out.mp4'))
         with self.assertRaises(TypeError):
             derive_output_expectations({'streams': []})
 
@@ -311,7 +334,7 @@ class OwnershipTests(unittest.TestCase):
             elif isinstance(node, ast.Import):
                 imported.update(alias.name for alias in node.names)
         self.assertEqual(imported, {'dataclasses', 'enum', 'fractions', '.media_observations', '.presentation_cadence',
-                                    '.source_time', '.temporal'})
+                                    '.source_time', '.temporal', '.identity'})
 
 
 if __name__ == '__main__':
