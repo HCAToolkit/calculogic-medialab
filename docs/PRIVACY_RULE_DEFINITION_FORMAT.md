@@ -20,7 +20,7 @@ The first implementation is in Media Lab (`calculogic_medialab/privacy_engine/`,
 
 ## 2. Definition files
 
-A definition is one UTF-8 JSON file, `*.json`, in the consumer's trusted directory. The engine loads every such file in that directory, in file-name order. If any file is not a valid definition, the check stops with a `definition_invalid` finding and is not clean, whatever the report contains.
+A definition is one UTF-8 JSON file, `*.json`, in the consumer's trusted directory. The engine loads every such file in that directory, in file-name order. If any file is not a valid definition, if there is none, or if two share a `name`, the check stops with a `definition_invalid` finding and is not clean, whatever the report contains.
 
 Definitions are read with the same bounded parser as reports (section 4), under fixed engine limits: at most 1 MiB, nesting depth 32, 20,000 values, strings of 4,096 characters, integers of 20 digits.
 
@@ -131,7 +131,7 @@ Rules:
   - an environment reference, such as `%USERPROFILE%`, `$HOME` or `${HOME}`.
 - **Local names** (`local_name`): names the owner supplies locally for this run are looked for in every string value and every key, declared or not. Matching is case-insensitive and Unicode-aware: names and text are both normalized with NFKC and case folding, then compared as substrings. A name must be at least 3 characters after normalization. Names are never written to any output, file or finding.
 
-Unvalidated content (undeclared keys and values without a permitted form) gets the privacy scan only; its findings are reported at the location of the undeclared key or the value.
+Unvalidated content (undeclared keys, values of the wrong type and values without a permitted form) gets the privacy scan only; its findings are reported at the location of the undeclared key or the value. A privacy finding is reported once per kind and location.
 
 ## 9. Locations
 
@@ -166,7 +166,7 @@ The summary for a clean result is:
     This result applies only to the file with this digest. If the file changes, check it again.
     Review this summary and confirm this is the report you intend to share.
 
-The markers are ASCII (`[ok]`, `[!!]`, `[--]` for a step that did not run) so that every console can show them. A result that is not clean says `Not clean: <n> findings need your decision.`, lists the findings by group and location, and never claims that anything is safe or private. A clean result never claims more than its scope.
+The markers are ASCII (`[ok]`, `[!!]`, `[--]` for a step that did not run) so that every console can show them; this replaces the check marks of the issue's sample output, which a Windows PowerShell 5.1 console may not be able to encode. At most 50 findings are listed per group, followed by the number not listed. A result that is not clean says `Not clean: <n> findings need your decision.`, lists the findings by group and location, and never claims that anything is safe or private. A clean result never claims more than its scope.
 
 ## 11. Sanitized copies (P-R4, P-C2)
 
@@ -181,7 +181,7 @@ Authorized actions:
 Procedure:
 1. The report must be recognized, within limits and under valid definitions. Otherwise sanitization is refused. A definition without `sanitized` refuses it.
 2. Only privacy findings can be resolved. A string with a privacy finding is replaced if its chosen schema has `replace_with`; otherwise it is omitted if it is the direct value of a property in `omit_when_sanitizing`. Any other finding, including any structure finding, leaves the copy refused, and no file is written.
-3. The copy gets the marker key with its value at the top level and is serialized as UTF-8 JSON (two-space indentation, keys in their original order, a final newline).
+3. The copy gets the marker key with its value at the top level (added last, or kept in place if present) and is serialized as JSON with every non-ASCII character escaped, so the bytes are ASCII and therefore UTF-8: two-space indentation, keys in their original order, a final newline.
 4. Those bytes are written to a new temporary file beside the destination, read back and checked again, from those exact bytes, against the same trusted definitions and local names.
 5. Only a clean recheck lets the temporary file be linked to the destination name. An existing destination is never replaced. On any finding or error the temporary file is removed, and no file appears under the destination name.
 
@@ -191,6 +191,17 @@ The original report is never modified. The summary lists the changed locations a
 
 Values behind findings are shown only by an explicit local option. It runs only when both standard input and standard output are an interactive terminal; it first warns that terminal recording, scrollback and external capture (report capture included) can keep the revealed values, and it continues only after the owner types `reveal`. Its output is marked `NOT SHAREABLE`, goes to the terminal only, and is never written to a file. Revealed text is shown with non-printable and non-ASCII characters escaped.
 
-## 13. Not in revision 1
+## 13. The command
+
+A consumer runs the engine's command with its trusted directory; no option names a definition. Media Lab's is:
+
+    python -m calculogic_medialab.privacy_check REPORT [--name TEXT ...] [--names-file FILE] [--sanitized-copy DESTINATION] [--reveal]
+
+- `--name` adds a local name; `--names-file` reads names from a UTF-8 file of at most 64 KiB, one per line, which keeps them out of shell history. A name that is too short or too long stops the command with a message that does not repeat it.
+- `--sanitized-copy` runs section 11 and prints the original's summary, then what happened to the copy.
+- `--reveal` runs section 12 after the summary.
+- Exit status: 0 for a clean result or a published copy, 1 for a result that is not clean or a copy not written, 2 for a usage or input error.
+
+## 14. Not in revision 1
 
 Consumer validators (P-D7) and their registration, plugins, rule inheritance, remote or report-supplied definitions, configurable path rules, key renaming during sanitization, and any network access.

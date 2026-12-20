@@ -34,6 +34,18 @@ Transcripts imported from issue #20 onward use transcript version 2. Its `source
 
 The initial renderer reads the full source with a bounded graph. It is intentionally not optimized for hours-long jobs. Test a short input first; long-session splicing, segmentation, rendering jobs, provider benchmarking, word alignment, vertical composition, and MCP follow in separate reviewed slices. Validator installation and Python naming adoption are unresolved. No license selected yet.
 
+## Privacy check before sharing a report (issue #40)
+
+A local check that does the mechanical part of the inspection before you share a report. It needs no network and reads only the report, Media Lab's own rule definitions and the names you give it. It supports your decision; it does not make a report safe to share. The rules are in [the rule definition format](docs/PRIVACY_RULE_DEFINITION_FORMAT.md).
+
+```powershell
+$report = (Read-Host 'Full path to the report').Trim('"')
+$names = Join-Path $HOME 'MediaLabTesting\names.txt'  # one name per line: your name, user name, machine name
+python -m calculogic_medialab.privacy_check "$report" --names-file "$names"
+```
+
+A clean result names the report's SHA-256 digest and applies only to the file with that digest. `--sanitized-copy <name>.sanitized.json` writes a marked copy with the flagged free-text values withheld, only if the copy's exact bytes pass a second check; the original is never changed. `--reveal` shows the flagged values on the terminal only, after a warning and a typed confirmation; never capture or share that output.
+
 ## Bootstrap verification
 
 `python -m unittest discover -s tests -v` passed all four bootstrap tests on both platforms:
