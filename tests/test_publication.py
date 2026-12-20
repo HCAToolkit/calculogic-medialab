@@ -7,13 +7,17 @@ import subprocess
 import tempfile
 import unittest
 import warnings
+from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 from calculogic_medialab import publication, rendering
 from calculogic_medialab.editing import create_plan
 from calculogic_medialab.publication import PublicationUnsupportedError, check_capability, discard, publish, reserve_staging
+from calculogic_medialab.media import source_signature
+from calculogic_medialab.render_eligibility import EligibleRender, RenderRejection
 from calculogic_medialab.rendering import OutputVerificationError, render
 from calculogic_medialab.temporal import SourceRange
+import render_support as rs
 
 
 class UnsupportedMechanism:
@@ -159,18 +163,19 @@ class PublicationContractTests(unittest.TestCase):
         self.assertEqual(names(self.dir), [])
 
 
-SOURCE_PROBE = {'streams': [
-    {'index': 0, 'codec_type': 'video', 'r_frame_rate': '30/1', 'avg_frame_rate': '30/1', 'start_time': '0', 'duration': '4'},
-    {'index': 1, 'codec_type': 'audio', 'start_time': '0', 'duration': '4'}]}
-
-
 def good_output_probe(path):
-    return {'streams': [{'index': 0, 'codec_type': 'video', 'nb_frames': '75'}, {'index': 1, 'codec_type': 'audio'}],
+    # The synthetic source is 60 fps: keeps 0-1000 and 2000-3500 ms select 150 frames.
+    return {'streams': [{'index': 0, 'codec_type': 'video', 'nb_frames': '150', 'duration': '2.500000'},
+                        {'index': 1, 'codec_type': 'audio', 'duration': '2.500000'}],
             'format': {'filename': str(path), 'duration': '2.500000'}}
 
 
+GOOD_VIDEO_TIMES = tuple(Fraction(i, 60) for i in range(150))
+
+
 class RenderLifecycleTests(unittest.TestCase):
-    """Lifecycle with FFmpeg and ffprobe substituted, so each failure point runs on any machine."""
+    """Lifecycle with FFmpeg, ffprobe and the source observation substituted, so each failure point runs on any
+    machine. The observation is a synthetic OBS-like source (render_support) bound to the plan's signature."""
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, self.dir)
@@ -178,6 +183,9 @@ class RenderLifecycleTests(unittest.TestCase):
         self.plan = create_plan(source, [SourceRange(0, 1000), SourceRange(2000, 3500)])
         self.out = self.dir / 'out.mp4'
         self.commands = []
+        signature = source_signature(source)
+        self.source_probe, self.observed = rs.build(rs.standard(), source=self.plan.source,
+                                                    signature=(signature['size_bytes'], signature['mtime_ns']))
 
     def fake_ffmpeg(self, effect=None):
         def run(args, check):
@@ -188,12 +196,16 @@ class RenderLifecycleTests(unittest.TestCase):
         return run
 
     def probe(self, output_probe=good_output_probe):
-        return lambda path: SOURCE_PROBE if Path(path) == Path(self.plan.source) else output_probe(path)
+        return lambda path: self.source_probe if Path(path) == Path(self.plan.source) else output_probe(path)
 
-    def render(self, ffmpeg=None, probe=None, **kwargs):
+    def render(self, ffmpeg=None, probe=None, video_times=GOOD_VIDEO_TIMES, **kwargs):
         with mock.patch.object(rendering.subprocess, 'run', side_effect=ffmpeg or self.fake_ffmpeg()), \
-                mock.patch.object(rendering, 'inspect_media', side_effect=probe or self.probe()):
-            return render(self.plan, self.out, **kwargs)
+                mock.patch.object(rendering, 'inspect_media', side_effect=probe or self.probe()), \
+                mock.patch.object(rendering, 'observe_stream_timing', return_value=self.observed) as observe, \
+                mock.patch.object(rendering, 'inspect_video_times', return_value=video_times):
+            result = render(self.plan, self.out, **kwargs)
+        self.assertEqual(observe.call_count, 1)  # one observation per render (C-D1)
+        return result
 
     def assert_nothing_published_or_left(self):
         self.assertFalse(self.out.exists())
@@ -202,7 +214,12 @@ class RenderLifecycleTests(unittest.TestCase):
     def test_success_publishes_verified_output_and_reports_the_final_path(self):
         result = self.render()
         self.assertEqual(self.out.read_bytes(), b'rendered')
-        self.assertEqual(result['format']['filename'], str(self.out.resolve()))
+        self.assertEqual(result.probe['format']['filename'], str(self.out.resolve()))
+        self.assertIsInstance(result.realization, EligibleRender)
+        self.assertEqual(result.realization.video.frame_ranges, ((0, 60), (120, 210)))
+        text = repr(result.realization)  # PR #45 review C-I5: the returned record is path-free
+        for leaked in (self.plan.source, Path(self.plan.source).name, str(self.dir), str(self.plan.mtime_ns)):
+            self.assertNotIn(leaked, text)
         self.assertEqual(names(self.dir), ['out.mp4', 'source.mp4'])
         staged = Path(self.commands[0][-1])
         self.assertRegex(staged.name, r'^\.out\.partial-[0-9a-f]{12}\.mp4$')
@@ -219,6 +236,39 @@ class RenderLifecycleTests(unittest.TestCase):
         bad = lambda path: {**good_output_probe(path), 'streams': [{'index': 0, 'codec_type': 'video', 'nb_frames': '1'}]}
         with self.assertRaises(OutputVerificationError):
             self.render(probe=self.probe(bad))
+        self.assert_nothing_published_or_left()
+
+    def test_off_grid_output_video_times_fail_verification_and_clean_up(self):
+        times = GOOD_VIDEO_TIMES[:-1] + (GOOD_VIDEO_TIMES[-1] + Fraction(1, 15360),)
+        with self.assertRaisesRegex(OutputVerificationError, 'not exactly on the output frame grid'):
+            self.render(video_times=times)
+        self.assert_nothing_published_or_left()
+
+    def test_source_changed_during_render_is_never_published(self):
+        source = Path(self.plan.source)
+
+        def change_source():
+            source.write_bytes(b'synthetic source, changed')
+        with self.assertRaisesRegex(ValueError, '^Source signature changed during render$'):
+            self.render(ffmpeg=self.fake_ffmpeg(change_source))
+        self.assertFalse(self.out.exists())
+        self.assertEqual(names(self.dir), ['source.mp4'])
+
+    def test_source_change_during_output_verification_is_never_published(self):
+        # PR #45 review C-I4: the final source evidence check runs after verification, just before publication.
+        source, calls = Path(self.plan.source), []
+
+        def times_then_change(path):
+            calls.append('verify')
+            source.write_bytes(b'synthetic source, changed while verifying')
+            return GOOD_VIDEO_TIMES
+        with mock.patch.object(rendering, 'inspect_video_times', side_effect=times_then_change), \
+                mock.patch.object(rendering.subprocess, 'run', side_effect=self.fake_ffmpeg()), \
+                mock.patch.object(rendering, 'inspect_media', side_effect=self.probe()), \
+                mock.patch.object(rendering, 'observe_stream_timing', return_value=self.observed), \
+                self.assertRaisesRegex(ValueError, '^Source signature changed during render$'):
+            render(self.plan, self.out)
+        self.assertEqual(calls, ['verify'])
         self.assert_nothing_published_or_left()
 
     def test_interruption_cleans_up(self):
@@ -280,14 +330,16 @@ class RenderLifecycleTests(unittest.TestCase):
         self.assert_nothing_published_or_left()
 
     def test_ineligible_source_fails_before_preflight_or_staging(self):
-        with self.assertRaisesRegex(ValueError, 'one video stream'):
-            self.render(probe=lambda path: {'streams': []})
+        signature = (self.plan.size_bytes, self.plan.mtime_ns)
+        self.source_probe, self.observed = rs.build([rs.video()], signature=signature, source=self.plan.source)
+        with self.assertRaisesRegex(RenderRejection, 'one video stream'):
+            self.render()
         self.assertEqual(self.commands, [])
         self.assert_nothing_published_or_left()
 
     def test_source_stream_without_index_fails_without_running_ffmpeg_or_leaving_staging(self):
-        probe = {'streams': [{k: v for k, v in s.items() if k != 'index'} for s in SOURCE_PROBE['streams']]}
-        with self.assertRaises(KeyError):
+        probe = {'streams': [{k: v for k, v in s.items() if k != 'index'} for s in self.source_probe['streams']]}
+        with self.assertRaisesRegex(RenderRejection, 'Probe metadata does not match the observed streams'):
             self.render(probe=lambda path: probe)
         self.assertEqual(self.commands, [])
         self.assert_nothing_published_or_left()
@@ -302,7 +354,7 @@ class RealRenderPublicationTests(unittest.TestCase):
                             '-i', 'sine=frequency=440:sample_rate=48000', '-t', '4', '-c:v', 'libx264', '-c:a', 'aac', str(src)],
                            check=True)
             result = render(create_plan(src, [SourceRange(0, 1000), SourceRange(2000, 3500)]), out)
-            self.assertEqual(result['format']['filename'], str(out.resolve()))
+            self.assertEqual(result.probe['format']['filename'], str(out.resolve()))
             self.assertEqual(names(d), ['out.mp4', 'source.mp4'])
             with self.assertRaises(FileExistsError):
                 render(create_plan(src, [SourceRange(0, 1000)]), out)

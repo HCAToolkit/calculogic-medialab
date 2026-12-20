@@ -16,11 +16,11 @@ from dataclasses import dataclass
 from enum import Enum
 from fractions import Fraction
 from .media_observations import (
-    DECODED_INPUTS, FORMAT_QUANTITIES, GridRateSource, JSON_INTEGER, MAX_CONTINUITY_EXAMPLES, MAX_SIDE_DATA_EXAMPLES,
+    DECODED_INPUTS, DRIFT_QUANTITIES, FORMAT_QUANTITIES, GridRateSource, JSON_INTEGER, MAX_CONTINUITY_EXAMPLES, MAX_SIDE_DATA_EXAMPLES,
     STREAM_METADATA_QUANTITIES, ContinuityExample, ContributingAudioFrame, ContributingFrame, ContributingRecord,
     CoordinateRef, CoordinateSystem, DecodedInclusion, DecodeSelection, FormatObservation, FramePassCoverage,
     InferenceMethod, Inferred, Measured, ObservationError, PacketPassCoverage, PassKind, PassRef, PassSelection,
-    Provenance, ProviderText, Qualification, Quantity, RationalTicks, Reported, SideDataExample, SkipReason,
+    Provenance, ProviderText, Qualification, Quantity, RationalTickLength, RationalTicks, Reported, SideDataExample, SkipReason,
     StopReason, StreamObservation, StreamRef, StreamTimingObservations, Ticks, TimeBase, Unknown, UnknownReason,
     decoded_inclusion)
 from .presentation_cadence import CadenceAccumulator, cadence_observations
@@ -889,7 +889,8 @@ class _DecodedStream:
     __slots__ = ('audio', 'ticks_per_sample', 'cadence', 'count', 'pts', 'best_effort_differs', 'best_effort_contributing',
                  'best_effort_skips', 'samples', 'samples_contributing', 'samples_skips', 'end', 'end_contributing',
                  'end_skips', 'has_previous', 'previous_pts', 'previous_samples', 'rejected_since_previous',
-                 'tested', 'untested', 'eligible_untested', 'breaks', 'examples', 'continuity_skips')
+                 'tested', 'untested', 'eligible_untested', 'breaks', 'examples', 'continuity_skips', 'drift',
+                 'drift_min', 'drift_max')
 
     def __init__(self, audio, ticks_per_sample, cadence=None):
         self.audio = audio
@@ -910,6 +911,7 @@ class _DecodedStream:
         self.tested = self.untested = self.eligible_untested = self.breaks = 0
         self.examples = []  # (ordinal, pts, gap), at most MAX_CONTINUITY_EXAMPLES
         self.continuity_skips = _Counts()
+        self.drift = self.drift_min = self.drift_max = 0  # cumulative signed gap and its extrema, D_0 = 0 included
 
     def add(self, record):
         self.count += 1
@@ -985,6 +987,9 @@ class _DecodedStream:
             else:
                 self.tested += 1
                 gap = pts - (self.previous_pts + self.previous_samples * self.ticks_per_sample)
+                self.drift += gap
+                self.drift_min = min(self.drift_min, self.drift)
+                self.drift_max = max(self.drift_max, self.drift)
                 if abs(gap) >= 1:
                     self.breaks += 1
                     if len(self.examples) < MAX_CONTINUITY_EXAMPLES:
@@ -1113,9 +1118,27 @@ def _decoded_values(agg, stream_ref, time_base, sample_rate, completed):
         counted(Quantity.CONTINUITY_UNTESTED_BOUNDARIES, agg.untested, agg.tested, continuity_reasons),
         breaks,
     )
+    decoded += _drift_values(agg, count, completed, missing, pts.usable, pass_ref, qualification, time_base)
     examples = () if not isinstance(breaks, Measured) else tuple(
         ContinuityExample(ordinal, Ticks(example_pts, time_base), gap) for ordinal, example_pts, gap in agg.examples)
     return decoded, examples
+
+
+def _drift_values(agg, count, completed, missing, usable_pts, pass_ref, qualification, time_base):
+    """The drift extrema by their availability mapping (slice C, issue #44, C-C2), checked in this order."""
+    if not completed:
+        reason, inputs = UnknownReason.FAILED, ()
+    elif count == 0:
+        reason, inputs = UnknownReason.INSUFFICIENT_RECORDS, ()
+    elif missing:
+        reason, inputs = UnknownReason.INPUT_UNAVAILABLE, missing
+    elif agg.untested or agg.samples_contributing != count or usable_pts != count:
+        reason, inputs = UnknownReason.INSUFFICIENT_RECORDS, ()
+    else:
+        whole = qualification(count)
+        return tuple(Measured(quantity, RationalTickLength(Fraction(value), time_base), pass_ref, whole)
+                     for quantity, value in zip(DRIFT_QUANTITIES, (-agg.drift_min, agg.drift_max)))
+    return tuple(Unknown(quantity, reason, pass_ref=pass_ref, missing_inputs=inputs) for quantity in DRIFT_QUANTITIES)
 
 
 class DecodedPass:
