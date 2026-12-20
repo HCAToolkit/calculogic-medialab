@@ -1,0 +1,965 @@
+{
+ "format": "calculogic-privacy-rule-definition",
+ "format_revision": 1,
+ "name": "media-lab-slice-a-report-r1",
+ "recognition": {
+  "report": "Media Lab slice A research report; not a Media Lab format",
+  "report_revision": 1
+ },
+ "limits": {
+  "max_bytes": 16777216,
+  "max_depth": 24,
+  "max_items": 2000000,
+  "max_string_length": 256,
+  "max_integer_digits": 20
+ },
+ "categories": {
+  "report_description": {
+   "values": [
+    "Media Lab slice A research report; not a Media Lab format"
+   ]
+  },
+  "sanitized_marker": {
+   "values": [
+    "Sanitized copy made by the local privacy check; not unmodified evidence"
+   ]
+  },
+  "label": {
+   "pattern": "R[1-9][a-z]?",
+   "max_length": 3,
+   "free_text": false
+  },
+  "commit": {
+   "pattern": "[0-9a-f]{40}",
+   "max_length": 40,
+   "free_text": false
+  },
+  "python_version": {
+   "pattern": "[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}([a-z]{1,5}[0-9]{0,3})?\\+?",
+   "max_length": 24,
+   "free_text": false
+  },
+  "exact_number": {
+   "pattern": "-?[0-9]{1,20}(/[1-9][0-9]{0,19})?",
+   "max_length": 41,
+   "free_text": false
+  },
+  "duration_tag": {
+   "pattern": "[0-9]{1,6}:[0-5][0-9]:[0-5][0-9]\\.[0-9]{1,9}",
+   "max_length": 22,
+   "free_text": false
+  },
+  "identifier": {
+   "pattern": "[a-z][a-z0-9_]{0,63}",
+   "max_length": 64,
+   "free_text": false
+  },
+  "provider_text": {
+   "pattern": "[A-Za-z0-9 _.:,+/=-]{1,64}|<withheld>",
+   "max_length": 64,
+   "free_text": true
+  },
+  "tier_reported": {
+   "values": [
+    "reported"
+   ]
+  },
+  "tier_measured": {
+   "values": [
+    "measured"
+   ]
+  },
+  "tier_inferred": {
+   "values": [
+    "inferred"
+   ]
+  },
+  "tier_unknown": {
+   "values": [
+    "unknown"
+   ]
+  },
+  "coordinate_system": {
+   "values": [
+    "container_native",
+    "demuxed_packet",
+    "decoded_presentation"
+   ]
+  },
+  "unknown_reason": {
+   "values": [
+    "not_attempted",
+    "not_reported",
+    "malformed",
+    "unsupported",
+    "insufficient_records",
+    "failed",
+    "input_unavailable"
+   ]
+  },
+  "skip_reason": {
+   "values": [
+    "missing_pts",
+    "malformed_pts",
+    "missing_dts",
+    "malformed_dts",
+    "missing_duration",
+    "malformed_duration",
+    "missing_best_effort",
+    "malformed_best_effort",
+    "missing_samples",
+    "malformed_samples",
+    "first_frame",
+    "boundary_previous_pts_unusable",
+    "boundary_previous_samples_unusable",
+    "boundary_after_rejected_record",
+    "boundary_inputs_unavailable"
+   ]
+  },
+  "inference_method": {
+   "values": [
+    "max_pts_plus_duration",
+    "max_pts_plus_samples"
+   ]
+  },
+  "decode_selection": {
+   "values": [
+    "off",
+    "audio_only",
+    "all"
+   ]
+  },
+  "decoded_inclusion": {
+   "values": [
+    "not_requested",
+    "undetermined",
+    "excluded_by_selection",
+    "not_applicable",
+    "included"
+   ]
+  },
+  "evidence_outcome": {
+   "values": [
+    "insufficient",
+    "unavailable",
+    "mismatch",
+    "match"
+   ]
+  },
+  "stop_reason": {
+   "values": [
+    "no",
+    "malformed_structure",
+    "line_too_long"
+   ]
+  },
+  "duration_record_kind": {
+   "values": [
+    "packet",
+    "frame"
+   ]
+  },
+  "audio_record_kind": {
+   "values": [
+    "audio_frame"
+   ]
+  },
+  "quantity_label": {
+   "values": [
+    "codec_type",
+    "codec_name",
+    "time_base",
+    "start_pts",
+    "start_time",
+    "duration_ts",
+    "duration",
+    "nb_frames",
+    "r_frame_rate",
+    "avg_frame_rate",
+    "sample_rate",
+    "channels",
+    "initial_padding",
+    "duration_tag",
+    "format_name",
+    "nb_streams",
+    "first_encountered_pts",
+    "last_encountered_pts",
+    "min_pts",
+    "max_pts",
+    "first_encountered_dts",
+    "min_dts",
+    "max_dts",
+    "packet_count",
+    "non_increasing_pts_count",
+    "tested_pts_pairs",
+    "non_increasing_dts_count",
+    "tested_dts_pairs",
+    "max_observed_packet_end",
+    "skip_samples_packets",
+    "discard_padding_packets",
+    "side_data_conflicts",
+    "side_data_malformed",
+    "frame_count",
+    "first_presented_pts",
+    "last_presented_pts",
+    "min_presented_pts",
+    "max_presented_pts",
+    "non_increasing_presented_pts_count",
+    "tested_presented_pts_pairs",
+    "best_effort_differs_count",
+    "max_presented_end",
+    "decoded_sample_count",
+    "continuity_tested_boundaries",
+    "continuity_untested_boundaries",
+    "continuity_breaks",
+    "cadence_tested_steps",
+    "cadence_untested_steps",
+    "cadence_non_increasing_steps",
+    "min_increasing_presented_step",
+    "max_increasing_presented_step",
+    "common_timestamp_spacing",
+    "common_spacing_offsets",
+    "common_spacing_distinct_offsets",
+    "cadence_steps_outside_table",
+    "grid_exact_frames",
+    "grid_within_tick_frames",
+    "grid_off_point_frames",
+    "grid_max_abs_residual",
+    "grid_regular_steps",
+    "grid_skip_steps",
+    "grid_skipped_points",
+    "grid_repeated_point_steps",
+    "grid_backward_steps",
+    "packet_pts",
+    "tool_version"
+   ]
+  },
+  "grid_rate_source": {
+   "values": [
+    "r_frame_rate",
+    "avg_frame_rate"
+   ]
+  },
+  "grid_anchor": {
+   "values": [
+    "first_presented_pts"
+   ]
+  },
+  "grid_placement": {
+   "values": [
+    "indeterminate",
+    "exact",
+    "within_one_tick",
+    "compatible_with_common_spacing",
+    "outside_tolerance"
+   ]
+  },
+  "grid_departure": {
+   "values": [
+    "skipped_points",
+    "repeated_points",
+    "backward_steps"
+   ]
+  },
+  "indeterminate_sequence": {
+   "values": [
+    "indeterminate"
+   ]
+  },
+  "evidence_limit": {
+   "values": [
+    "incomplete_pass",
+    "missing_timestamps",
+    "untested_steps",
+    "unattributed_records",
+    "missing_inputs",
+    "coarse_time_base",
+    "insufficient_placement_evidence",
+    "insufficient_sequence_evidence"
+   ]
+  },
+  "grid_example_kind": {
+   "values": [
+    "skip",
+    "off_point",
+    "repeated_point",
+    "backward"
+   ]
+  }
+ },
+ "types": {
+  "exact_number": {
+   "type": "string",
+   "category": "exact_number"
+  },
+  "provider_text": {
+   "type": "string",
+   "category": "provider_text",
+   "replace_with": "<withheld>"
+  },
+  "ticks_value": {
+   "type": "object",
+   "properties": {
+    "ticks": {
+     "type": "one_of",
+     "options": [
+      {
+       "type": "integer"
+      },
+      {
+       "ref": "exact_number"
+      }
+     ]
+    },
+    "time_base": {
+     "ref": "exact_number"
+    }
+   }
+  },
+  "scalar": {
+   "type": "one_of",
+   "options": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "boolean"
+    },
+    {
+     "type": "integer"
+    },
+    {
+     "ref": "exact_number"
+    },
+    {
+     "type": "string",
+     "category": "duration_tag"
+    },
+    {
+     "type": "string",
+     "category": "identifier"
+    },
+    {
+     "ref": "provider_text"
+    },
+    {
+     "ref": "ticks_value"
+    },
+    {
+     "ref": "unknown"
+    }
+   ]
+  },
+  "qualification": {
+   "type": "object",
+   "properties": {
+    "records_considered": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "records_contributing": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "records_skipped": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "skip_reasons": {
+     "type": "map",
+     "keys": "skip_reason",
+     "values": {
+      "type": "integer",
+      "minimum": 0
+     }
+    }
+   }
+  },
+  "reported": {
+   "type": "object",
+   "properties": {
+    "tier": {
+     "type": "string",
+     "category": "tier_reported"
+    },
+    "value": {
+     "ref": "scalar"
+    }
+   }
+  },
+  "measured": {
+   "type": "object",
+   "properties": {
+    "tier": {
+     "type": "string",
+     "category": "tier_measured"
+    },
+    "value": {
+     "ref": "scalar"
+    },
+    "coordinate": {
+     "type": "string",
+     "category": "coordinate_system"
+    },
+    "qualification": {
+     "ref": "qualification"
+    }
+   },
+   "optional": [
+    "coordinate"
+   ]
+  },
+  "duration_record": {
+   "type": "object",
+   "properties": {
+    "record": {
+     "type": "string",
+     "category": "duration_record_kind"
+    },
+    "ordinal": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "pts": {
+     "ref": "scalar"
+    },
+    "duration": {
+     "ref": "scalar"
+    }
+   }
+  },
+  "audio_record": {
+   "type": "object",
+   "properties": {
+    "record": {
+     "type": "string",
+     "category": "audio_record_kind"
+    },
+    "ordinal": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "pts": {
+     "ref": "scalar"
+    },
+    "nb_samples": {
+     "type": "integer"
+    }
+   }
+  },
+  "inferred": {
+   "type": "object",
+   "properties": {
+    "tier": {
+     "type": "string",
+     "category": "tier_inferred"
+    },
+    "value": {
+     "ref": "scalar"
+    },
+    "method": {
+     "type": "string",
+     "category": "inference_method"
+    },
+    "coordinate": {
+     "type": "string",
+     "category": "coordinate_system"
+    },
+    "inputs": {
+     "type": "array",
+     "items": {
+      "type": "one_of",
+      "options": [
+       {
+        "ref": "duration_record"
+       },
+       {
+        "ref": "audio_record"
+       },
+       {
+        "ref": "observed"
+       }
+      ]
+     }
+    },
+    "qualification": {
+     "ref": "qualification"
+    }
+   },
+   "optional": [
+    "coordinate"
+   ]
+  },
+  "unknown": {
+   "type": "object",
+   "properties": {
+    "tier": {
+     "type": "string",
+     "category": "tier_unknown"
+    },
+    "reason": {
+     "type": "string",
+     "category": "unknown_reason"
+    },
+    "coordinate": {
+     "type": "string",
+     "category": "coordinate_system"
+    },
+    "missing_inputs": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "category": "quantity_label"
+     }
+    }
+   },
+   "optional": [
+    "coordinate"
+   ]
+  },
+  "observed": {
+   "type": "one_of",
+   "options": [
+    {
+     "ref": "reported"
+    },
+    {
+     "ref": "measured"
+    },
+    {
+     "ref": "inferred"
+    },
+    {
+     "ref": "unknown"
+    }
+   ]
+  },
+  "observed_group": {
+   "type": "map",
+   "keys": "quantity_label",
+   "values": {
+    "ref": "observed"
+   }
+  },
+  "execution": {
+   "type": "one_of",
+   "options": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "object",
+     "properties": {
+      "attempted": {
+       "type": "boolean"
+      },
+      "started": {
+       "type": "boolean"
+      },
+      "exit_status": {
+       "ref": "scalar"
+      },
+      "stderr_line_count": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "stopped": {
+       "type": "string",
+       "category": "stop_reason"
+      },
+      "structurally_complete_end": {
+       "type": "boolean"
+      }
+     }
+    }
+   ]
+  },
+  "packet_coverage": {
+   "type": "one_of",
+   "options": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "object",
+     "properties": {
+      "records_encountered": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "records_malformed": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "records_without_stream_index": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "records_malformed_stream_index": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "records_unassigned": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "records_attributed": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "incomplete_record_discarded": {
+       "type": "boolean"
+      }
+     }
+    }
+   ]
+  },
+  "decoded_coverage": {
+   "type": "one_of",
+   "options": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "object",
+     "properties": {
+      "records_encountered": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "records_malformed": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "records_without_stream_index": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "records_malformed_stream_index": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "records_unassigned": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "records_not_included": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "records_attributed": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "incomplete_record_discarded": {
+       "type": "boolean"
+      },
+      "subtitle_sections": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "ignored_lines": {
+       "type": "integer",
+       "minimum": 0
+      }
+     }
+    }
+   ]
+  },
+  "side_data_example": {
+   "type": "object",
+   "properties": {
+    "ordinal": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "pts": {
+     "ref": "scalar"
+    },
+    "value": {
+     "type": "integer"
+    }
+   }
+  },
+  "continuity_example": {
+   "type": "object",
+   "properties": {
+    "ordinal": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "pts": {
+     "ref": "scalar"
+    },
+    "gap": {
+     "ref": "exact_number"
+    }
+   }
+  },
+  "enumerated": {
+   "type": "object",
+   "properties": {
+    "count": {
+     "ref": "observed"
+    },
+    "retained_examples": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "all_occurrences_retained": {
+     "type": "boolean"
+    }
+   }
+  },
+  "grid_example": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "category": "grid_example_kind"
+    },
+    "ordinal": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "pts": {
+     "ref": "scalar"
+    },
+    "point": {
+     "type": "integer"
+    },
+    "residual": {
+     "ref": "exact_number"
+    },
+    "skipped_points": {
+     "type": "integer"
+    }
+   }
+  },
+  "grid_test": {
+   "type": "object",
+   "properties": {
+    "sources": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "category": "grid_rate_source"
+     }
+    },
+    "anchor": {
+     "type": "string",
+     "category": "grid_anchor"
+    },
+    "assessment": {
+     "type": "object",
+     "properties": {
+      "placement": {
+       "type": "string",
+       "category": "grid_placement"
+      },
+      "sequence": {
+       "type": "one_of",
+       "options": [
+        {
+         "type": "string",
+         "category": "indeterminate_sequence"
+        },
+        {
+         "type": "array",
+         "items": {
+          "type": "string",
+          "category": "grid_departure"
+         }
+        }
+       ]
+      },
+      "evidence_limits": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "category": "evidence_limit"
+       }
+      }
+     }
+    },
+    "values": {
+     "ref": "observed_group"
+    },
+    "examples": {
+     "type": "array",
+     "items": {
+      "ref": "grid_example"
+     }
+    },
+    "example_enumeration": {
+     "type": "map",
+     "keys": "grid_example_kind",
+     "values": {
+      "ref": "enumerated"
+     }
+    }
+   }
+  },
+  "stream": {
+   "type": "object",
+   "properties": {
+    "index": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "decoded_inclusion": {
+     "type": "string",
+     "category": "decoded_inclusion"
+    },
+    "metadata": {
+     "ref": "observed_group"
+    },
+    "packets": {
+     "ref": "observed_group"
+    },
+    "skip_samples_examples": {
+     "type": "array",
+     "items": {
+      "ref": "side_data_example"
+     }
+    },
+    "discard_padding_examples": {
+     "type": "array",
+     "items": {
+      "ref": "side_data_example"
+     }
+    },
+    "decoded": {
+     "ref": "observed_group"
+    },
+    "continuity_examples": {
+     "type": "array",
+     "items": {
+      "ref": "continuity_example"
+     }
+    },
+    "continuity_enumeration": {
+     "ref": "enumerated"
+    },
+    "cadence": {
+     "ref": "observed_group"
+    },
+    "presented_steps": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "step": {
+        "type": "integer"
+       },
+       "steps": {
+        "type": "integer",
+        "minimum": 0
+       }
+      }
+     }
+    },
+    "grid_tests": {
+     "type": "array",
+     "items": {
+      "ref": "grid_test"
+     }
+    }
+   },
+   "optional": [
+    "continuity_examples",
+    "continuity_enumeration",
+    "cadence",
+    "presented_steps",
+    "grid_tests"
+   ]
+  }
+ },
+ "root": {
+  "type": "object",
+  "properties": {
+   "report": {
+    "type": "string",
+    "category": "report_description"
+   },
+   "report_revision": {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 1
+   },
+   "label": {
+    "type": "string",
+    "category": "label"
+   },
+   "repository_commit": {
+    "type": "string",
+    "category": "commit"
+   },
+   "python": {
+    "type": "string",
+    "category": "python_version"
+   },
+   "system": {
+    "ref": "provider_text"
+   },
+   "provider": {
+    "ref": "provider_text"
+   },
+   "tool_version": {
+    "ref": "scalar"
+   },
+   "decode_selection": {
+    "type": "string",
+    "category": "decode_selection"
+   },
+   "elapsed_seconds": {
+    "type": "number"
+   },
+   "evidence_outcome": {
+    "type": "string",
+    "category": "evidence_outcome"
+   },
+   "passes": {
+    "type": "object",
+    "properties": {
+     "metadata": {
+      "ref": "execution"
+     },
+     "packets": {
+      "ref": "execution"
+     },
+     "decoded": {
+      "ref": "execution"
+     }
+    }
+   },
+   "packet_coverage": {
+    "ref": "packet_coverage"
+   },
+   "decoded_coverage": {
+    "ref": "decoded_coverage"
+   },
+   "format": {
+    "ref": "observed_group"
+   },
+   "streams": {
+    "type": "array",
+    "items": {
+     "ref": "stream"
+    }
+   },
+   "sanitized": {
+    "type": "string",
+    "category": "sanitized_marker"
+   }
+  },
+  "optional": [
+   "sanitized"
+  ]
+ },
+ "sanitized": {
+  "marker_key": "sanitized",
+  "marker_value": "Sanitized copy made by the local privacy check; not unmodified evidence",
+  "file_suffix": ".sanitized.json"
+ }
+}
