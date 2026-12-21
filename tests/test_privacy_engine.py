@@ -573,6 +573,26 @@ class ReviewCorrectionTests(Workspace):
         self.assertNotIn('note', text.lower())
         self.assertNotIn('zebulon', text.lower())
 
+    def test_p_i3_a_missing_property_holding_a_local_name_is_shown_by_definition_order(self):
+        """PR #46 re-review: a missing name has no place in the report, so its reference is its position among
+        the object's declared properties (note is the 5th)."""
+        report = dict(REPORT, comment='/home/zebulon')
+        del report['note']
+        result = self.check(report, ['note'])
+        self.assertEqual({(f.kind, f.location) for f in result.findings},
+                         {(FindingKind.MISSING_KEY, '$.<missing property #5>'),
+                          (FindingKind.PATH_LIKE_TEXT, '$.comment')})
+        self.assertIn((FindingKind.MISSING_KEY, '$.note'), {(f.kind, f.location) for f in self.check(report).findings})
+        source = self.write_report(report)
+        outcome = sanitize_file(source, self.out / 'r.sanitized.json', self.trusted, LocalNames(['note']))
+        self.assertIs(outcome.refusal, Refusal.UNRESOLVED)
+        self.assertEqual([(f.kind, f.location) for f in outcome.unresolved],
+                         [(FindingKind.MISSING_KEY, '$.<missing property #5>')])
+        for text in (render(result), render(outcome.original) + render_sanitization(outcome)):
+            self.assertIn('<missing property #5>', text)
+            self.assertNotIn('note', text.lower())
+            self.assertNotIn('zebulon', text.lower())
+
     def test_p_i3_usage_errors_never_repeat_the_arguments(self):
         for argv in (['--bogus=/home/zebulon'], [], [str(self.root / 'r.json'), 'C:\\Users\\Zebulon']):
             with self.subTest(argv=argv):

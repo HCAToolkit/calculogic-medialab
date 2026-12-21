@@ -127,22 +127,30 @@ class _Inspector:
         undeclared = [key for key in value if key not in schema.properties]
         for number, key in enumerate(undeclared, 1):
             out.add_structure(FindingKind.UNDECLARED_KEY, f'<undeclared key #{number} under {location}>')
-        for name in schema.properties:
-            if name not in value and name not in schema.optional:
-                out.add_structure(FindingKind.MISSING_KEY, _child(location, name))
+        for number, name in enumerate(schema.properties, 1):
+            if name not in value and name not in schema.optional:  # no place in the report: definition order
+                where, _ = self._declared_location(location, name, lambda: f'<missing property #{number}>')
+                out.add_structure(FindingKind.MISSING_KEY, where)
         for number, key in enumerate(undeclared, 1):
             where = f'<undeclared key #{number} under {location}>'
             self._scan_text(key, where, out, scan_paths=True, remedy=None)
             self.scan_unvalidated(value[key], where, out)
         for name, child_schema in schema.properties.items():
-            if name in value:  # a declared name is shown unless it holds a local name (P-I3)
-                if self.names.found_in(name):
-                    where = f'{location}.<key #{list(value).index(name) + 1}>'
+            if name in value:
+                where, withheld = self._declared_location(
+                    location, name, lambda: f'<key #{list(value).index(name) + 1}>')
+                if withheld:
                     out.privacy.append(Finding(FindingKind.LOCAL_NAME, where, detail=name))
-                else:
-                    where = _child(location, name)
                 omit = Remedy('omit', path + (name,)) if name in schema.omit_when_sanitizing else None
                 self.validate(value[name], child_schema, where, path + (name,), omit, out)
+
+    def _declared_location(self, location, name, reference):
+        """The one rule for a declared property's location, present or missing (format section 9, P-I3): its
+        declared name, unless the name holds a local name; then `reference()`, an ordinal that discloses nothing.
+        Returns the location and whether the name was withheld."""
+        if self.names.found_in(name):
+            return f'{location}.{reference()}', True
+        return _child(location, name), False
 
     def _map(self, value, schema, location, path, out):
         if type(value) is not dict:
