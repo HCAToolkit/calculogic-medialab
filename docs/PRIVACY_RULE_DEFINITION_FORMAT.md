@@ -20,7 +20,7 @@ The first implementation is in Media Lab (`calculogic_medialab/privacy_engine/`,
 
 ## 2. Definition files
 
-A definition is one UTF-8 JSON file, `*.json`, in the consumer's trusted directory. The engine loads every such file in that directory, in file-name order. If any file is not a valid definition, if there is none, or if two share a `name`, the check stops with a `definition_invalid` finding and is not clean, whatever the report contains.
+A definition is one UTF-8 JSON file, `*.json`, in the consumer's trusted directory. The engine loads every such file in that directory, in file-name order. If any file is not a valid definition, if there is none, or if two share a `name`, the check stops with a `definition_invalid` finding and is not clean, whatever the report contains. This holds for every kind of malformed content, including a value of an unexpected type anywhere in a definition and a pattern the regular expression engine cannot compile (for example a repetition count too large for it): no exception or its message reaches the output.
 
 Definitions are read with the same bounded parser as reports (section 4), under fixed engine limits: at most 1 MiB, nesting depth 32, 20,000 values, strings of 4,096 characters, integers of 20 digits.
 
@@ -60,7 +60,7 @@ Names of categories and types match `[a-z][a-z0-9_]{0,63}`.
 
 Each must be at least 1.
 
-- **Bounded read.** The engine reads at most the largest `max_bytes` of the trusted definitions, plus one byte. A file larger than that is rejected without being read whole; a size check before reading is not relied on.
+- **Bounded read.** The engine reads at most the largest `max_bytes` of the trusted definitions, plus one byte. A file larger than that is rejected without being read whole; a size check before reading is not relied on. The file is read without a buffering layer, so no more than the limit plus one byte is read from the file itself, not only requested from it (PR #46 review P-I5).
 - **One read.** The report's bytes are read once. The digest, the parsing and every check use those bytes (P-C3).
 - **Text.** The bytes must be strict UTF-8 without a byte order mark.
 - **Parsing** follows JSON (RFC 8259), with these rejections, each a finding:
@@ -68,6 +68,7 @@ Each must be at least 1.
   - `NaN`, `Infinity` or `-Infinity`, and any number literal whose value is not finite, such as `1e999` (`non_finite_number`);
   - an integer literal longer than `max_integer_digits`, or any other number literal longer than 64 characters (`number_too_long`);
   - nesting too deep for the parser itself (`depth_limit`).
+- **Numbers.** Every number keeps its exact literal text, as written in the report. Checks use its value; a sanitized copy repeats the text unchanged (section 11), so a decimal such as `0.123456789012345678901` is never rounded and `-0` or `1E5` is never rewritten (P-I4).
 - **Structural bounds.** Depth, value count and string lengths are checked after parsing, in a bounded walk that stops at the first violation (`depth_limit`, `item_limit`, `string_limit`). The bounded read is what limits parsing cost.
 - Parsing uses the most permissive limits among the trusted definitions. After recognition, the size and structural bounds are checked again under the recognized definition's own `limits`.
 
@@ -135,8 +136,10 @@ Unvalidated content (undeclared keys, values of the wrong type and values withou
 
 ## 9. Locations
 
-- The root is `$`. A declared property is `.name`; an array element is `[index]`, counted from 0.
-- A map key is shown as `.key` only if it matched its category, that category is not free text, and it holds no local name. Otherwise it is `<key #n>`, the n-th key of that map in document order, from 1.
+- The root is `$`. An array element is `[index]`, counted from 0.
+- A declared property is `.name`, by the name the definition declares, unless that name holds a local name. It is then `<key #n>`, the n-th key of that object in document order, from 1 (P-I3).
+- A map key is shown as `.key` only if its category is an enumeration, the key is one of its values, and it holds no local name: then its text is fixed by the definition. A key matched by a pattern is report data, even when the pattern cannot hold a path, so it is always `<key #n>`, the n-th key of that map in document order, from 1 (P-I3).
+- Every location beneath a withheld key is built on its `<key #n>` reference, never on the key's text.
 - An undeclared key is `<undeclared key #n under LOCATION>`, the n-th undeclared key of that object, from 1. Its text is never shown; nothing beneath it gets a deeper location.
 - Findings from parsing have the location `$`.
 
@@ -181,7 +184,7 @@ Authorized actions:
 Procedure:
 1. The report must be recognized, within limits and under valid definitions. Otherwise sanitization is refused. A definition without `sanitized` refuses it.
 2. Only privacy findings can be resolved. A string with a privacy finding is replaced if its chosen schema has `replace_with`; otherwise it is omitted if it is the direct value of a property in `omit_when_sanitizing`. Any other finding, including any structure finding, leaves the copy refused, and no file is written.
-3. The copy gets the marker key with its value at the top level (added last, or kept in place if present) and is serialized as JSON with every non-ASCII character escaped, so the bytes are ASCII and therefore UTF-8: two-space indentation, keys in their original order, a final newline.
+3. The copy gets the marker key with its value at the top level (added last, or kept in place if present) and is serialized as JSON with every non-ASCII character escaped, so the bytes are ASCII and therefore UTF-8: two-space indentation, keys in their original order, a final newline. Every number is written with its original literal text (section 4); only the authorized replacements and omissions, and the marker, differ from the original's values.
 4. Those bytes are written to a new temporary file beside the destination, read back and checked again, from those exact bytes, against the same trusted definitions and local names.
 5. Only a clean recheck lets the temporary file be linked to the destination name. An existing destination is never replaced. On any finding or error the temporary file is removed, and no file appears under the destination name.
 
@@ -197,9 +200,10 @@ A consumer runs the engine's command with its trusted directory; no option names
 
     python -m calculogic_medialab.privacy_check REPORT [--name TEXT ...] [--names-file FILE] [--sanitized-copy DESTINATION] [--reveal]
 
-- `--name` adds a local name; `--names-file` reads names from a UTF-8 file of at most 64 KiB, one per line, which keeps them out of shell history. A name that is too short or too long stops the command with a message that does not repeat it.
+- `--name` adds a local name; `--names-file` reads names from a UTF-8 file of at most 64 KiB, one per line, which keeps them out of shell history. A leading byte order mark is accepted and removed, as Windows PowerShell 5.1 writes one (P-I2); reports and definitions still must not start with one. A name that is too short or too long stops the command with a message that does not repeat it.
 - `--sanitized-copy` runs section 11 and prints the original's summary, then what happened to the copy.
 - `--reveal` runs section 12 after the summary.
+- A usage error prints a fixed message and never repeats the arguments given, which can hold a name or a path (P-I3).
 - Exit status: 0 for a clean result or a published copy, 1 for a result that is not clean or a copy not written, 2 for a usage or input error.
 
 ## 14. Not in revision 1
