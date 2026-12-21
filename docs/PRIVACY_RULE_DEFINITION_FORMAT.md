@@ -137,7 +137,7 @@ Unvalidated content (undeclared keys, values of the wrong type and values withou
 ## 9. Locations
 
 - The root is `$`. An array element is `[index]`, counted from 0.
-- A declared property is `.name`, by the name the definition declares, unless that name holds a local name. It is then `<key #n>`, the n-th key of that object in document order, from 1 (P-I3).
+- A declared property is `.name`, by the name the definition declares, unless that name holds a local name. It is then `<key #n>`, the n-th key of that object in document order, from 1 (P-I3). A missing required property has no place in the report: when its name holds a local name it is `<missing property #n>`, the n-th property the definition declares for that object, from 1, so the reference is fixed by the definition and discloses nothing (PR #46 re-review). The same rule decides every declared-name location, present or missing.
 - A map key is shown as `.key` only if its category is an enumeration, the key is one of its values, and it holds no local name: then its text is fixed by the definition. A key matched by a pattern is report data, even when the pattern cannot hold a path, so it is always `<key #n>`, the n-th key of that map in document order, from 1 (P-I3).
 - Every location beneath a withheld key is built on its `<key #n>` reference, never on the key's text.
 - An undeclared key is `<undeclared key #n under LOCATION>`, the n-th undeclared key of that object, from 1. Its text is never shown; nothing beneath it gets a deeper location.
