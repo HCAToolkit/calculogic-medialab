@@ -59,8 +59,34 @@ def _apply(report, remedies):
     return copied
 
 
+def _dump(value, level, out):
+    """JSON with two-space indentation, ASCII escapes, and every number as its original literal text (P-I4).
+    The depth is bounded by the definition's limits."""
+    if type(value) is safe_json.NumberText:
+        out.append(value.text)
+    elif value is None or type(value) in (bool, str):
+        out.append(json.dumps(value, ensure_ascii=True))
+    elif type(value) in (dict, list):
+        pairs = list(value.items()) if type(value) is dict else [(None, item) for item in value]
+        opening, closing = ('{', '}') if type(value) is dict else ('[', ']')
+        if not pairs:
+            out.append(opening + closing)
+            return
+        inner = '  ' * (level + 1)
+        out.append(opening + '\n')
+        for position, (key, item) in enumerate(pairs):
+            out.append(inner + ('' if key is None else json.dumps(key, ensure_ascii=True) + ': '))
+            _dump(item, level + 1, out)
+            out.append(',\n' if position < len(pairs) - 1 else '\n')
+        out.append('  ' * level + closing)
+    else:  # only parsed JSON values and the definition's replacement texts reach here
+        raise TypeError('not a JSON value')
+
+
 def _serialize(report):
-    return (json.dumps(report, indent=2, ensure_ascii=True, allow_nan=False) + '\n').encode('ascii')
+    out = []
+    _dump(report, 0, out)
+    return (''.join(out) + '\n').encode('ascii')
 
 
 def _remove(path):
@@ -95,7 +121,13 @@ def sanitize_file(path, destination, definitions_dir, names=None):
             seen.add(finding.remedy.path)
             remedies.append(finding.remedy)
             changes.append((finding.location, 'replaced' if finding.remedy.action == 'replace' else 'omitted'))
-    copied = _apply(outcome.report, remedies)
+    # The copy starts from the exact bytes checked, parsed with every number's literal text kept, so no value
+    # changes except by an authorized action (P-I4). The structure is the same as the checked report's.
+    try:
+        exact = safe_json.parse(outcome.data, outcome.definition.limits, keep_number_text=True)
+    except safe_json.ReadingStop:
+        return SanitizeOutcome(original, False, Refusal.NOT_CHECKED)
+    copied = _apply(exact, remedies)
     copied[sanitized.marker_key] = sanitized.marker_value
     data = _serialize(copied)
 

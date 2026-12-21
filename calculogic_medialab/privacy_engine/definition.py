@@ -163,7 +163,7 @@ def _check_pattern(pattern, where):
         _fail(f'{where}: a pattern ends with a backslash')
     try:
         return re.compile(pattern, re.ASCII)
-    except re.error:
+    except (re.error, OverflowError, RecursionError, ValueError):  # e.g. a repetition count too large for re
         _fail(f'{where}: a pattern does not compile')
 
 
@@ -201,7 +201,7 @@ class _Builder:
     def schema(self, raw, where):
         if type(raw) is dict and 'ref' in raw:
             _keys(raw, ('ref',), where=where)
-            if raw['ref'] not in self.type_names:
+            if type(raw['ref']) is not str or raw['ref'] not in self.type_names:
                 _fail(f'{where}: unknown type reference')
             return RefSchema(raw['ref'], self.table)
         if type(raw) is not dict or 'type' not in raw:
@@ -320,7 +320,8 @@ def build_definition(raw):
         if type(suffix) is not str or not _SUFFIX.fullmatch(suffix):
             _fail('sanitized file_suffix does not match its pattern')
         marker = root.properties.get(marker_key) if type(marker_key) is str else None
-        if (type(marker) is not StringSchema or marker.category.values != frozenset([marker_value])
+        if (type(marker_value) is not str or type(marker) is not StringSchema
+                or marker.category.values != frozenset([marker_value])
                 or marker_key not in root.optional):
             _fail('the sanitized marker must be an optional root string in a one-value enumeration of its value')
         sanitized = Sanitized(marker_key, marker_value, suffix)
@@ -334,7 +335,19 @@ def validate_definition_file(path):
         raw = safe_json.parse(data, DEFINITION_LIMITS)
     except safe_json.ReadingStop as stop:
         raise DefinitionError(f'the file could not be read within limits ({stop.kind.value})') from None
-    return build_definition(raw)
+    return build_checked(raw)
+
+
+def build_checked(raw):
+    """build_definition with every failure normalized to DefinitionError (PR #46 review P-I1): the specific
+    checks above name the rule broken; anything they did not foresee is still an invalid definition, never an
+    exception that escapes the check, and its message is not kept."""
+    try:
+        return build_definition(raw)
+    except DefinitionError:
+        raise
+    except Exception:
+        raise DefinitionError('the definition could not be validated') from None
 
 
 def load_definitions(directory):

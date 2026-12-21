@@ -40,6 +40,7 @@ class _Outcome:
     result: CheckResult
     report: object = None
     definition: object = None
+    data: bytes = None  # the exact bytes checked
 
 
 def _stopped(kind, names, digest=None):
@@ -79,7 +80,7 @@ def inspect_bytes(data, definitions, names):
         inspection = inspect(report, definition, names)
         result = CheckResult(digest, definition.name, True, True, True,
                              inspection.structure + inspection.privacy, len(names))
-        return _Outcome(result, report, definition)
+        return _Outcome(result, report, definition, data)
     except Exception:  # fail closed; the message may hold report text and is never shown
         return _stopped(FindingKind.CHECK_FAILED, names, digest)
 
@@ -93,6 +94,8 @@ def load_trusted(definitions_dir):
     try:
         return load_definitions(definitions_dir)
     except DefinitionError:
+        return None
+    except Exception:  # a last boundary (P-I1): never a traceback or an exception message
         return None
 
 

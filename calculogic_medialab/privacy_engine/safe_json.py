@@ -36,6 +36,14 @@ DEFINITION_LIMITS = Limits(max_bytes=1024 * 1024, max_depth=32, max_items=20_000
                            max_integer_digits=20)
 
 
+class NumberText:
+    """A number's exact literal text, kept when a copy must repeat it unchanged (format section 4, P-I4)."""
+    __slots__ = ('text',)
+
+    def __init__(self, text):
+        self.text = text
+
+
 class ReadingStop(Exception):
     """Reading or parsing stopped with one finding kind. It never carries report text."""
 
@@ -59,8 +67,10 @@ def read_bounded_stream(stream, max_bytes):
 
 
 def read_bounded(path, max_bytes):
+    """Unbuffered at the file boundary (PR #46 review P-I5): a buffered reader would fetch a whole buffer from
+    the file underneath, more than the limit plus one byte."""
     try:
-        with open(path, 'rb') as stream:
+        with open(path, 'rb', buffering=0) as stream:
             return read_bounded_stream(stream, max_bytes)
     except OSError:
         raise ReadingStop(FindingKind.NOT_READABLE) from None
@@ -77,8 +87,9 @@ def _unique_pairs(pairs):
     return result
 
 
-def parse(data, limits):
-    """Parse bytes under limits; return the value or raise ReadingStop."""
+def parse(data, limits, keep_number_text=False):
+    """Parse bytes under limits; return the value or raise ReadingStop. With keep_number_text, every number is a
+    NumberText holding its literal, for a sanitized copy; checks always use the values."""
     if data.startswith(b'\xef\xbb\xbf'):
         raise ReadingStop(FindingKind.NOT_UTF8)
     try:
@@ -89,7 +100,7 @@ def parse(data, limits):
     def parse_int(literal):
         if len(literal) - literal.startswith('-') > limits.max_integer_digits:
             raise ReadingStop(FindingKind.NUMBER_TOO_LONG)
-        return int(literal)
+        return NumberText(literal) if keep_number_text else int(literal)
 
     def parse_float(literal):
         if len(literal) > MAX_NUMBER_LITERAL:
@@ -97,7 +108,7 @@ def parse(data, limits):
         value = float(literal)
         if not math.isfinite(value):
             raise ReadingStop(FindingKind.NON_FINITE_NUMBER)
-        return value
+        return NumberText(literal) if keep_number_text else value
 
     try:
         value = json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant,

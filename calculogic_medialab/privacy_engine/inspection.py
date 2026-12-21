@@ -135,9 +135,12 @@ class _Inspector:
             self._scan_text(key, where, out, scan_paths=True, remedy=None)
             self.scan_unvalidated(value[key], where, out)
         for name, child_schema in schema.properties.items():
-            if name in value:
-                where = _child(location, name)
-                self._scan_text(name, where, out, scan_paths=False, remedy=None)
+            if name in value:  # a declared name is shown unless it holds a local name (P-I3)
+                if self.names.found_in(name):
+                    where = f'{location}.<key #{list(value).index(name) + 1}>'
+                    out.privacy.append(Finding(FindingKind.LOCAL_NAME, where, detail=name))
+                else:
+                    where = _child(location, name)
                 omit = Remedy('omit', path + (name,)) if name in schema.omit_when_sanitizing else None
                 self.validate(value[name], child_schema, where, path + (name,), omit, out)
 
@@ -150,7 +153,8 @@ class _Inspector:
             out.add_structure(FindingKind.OUT_OF_RANGE, location)
         for number, (key, child) in enumerate(value.items(), 1):
             matched = schema.keys.matches(key)
-            safe = matched and not schema.keys.free_text and not self.names.found_in(key)
+            # Only a key fixed by an enumeration is definition text; a pattern-matched key is report data (P-I3).
+            safe = matched and schema.keys.values is not None and not self.names.found_in(key)
             where = _child(location, key) if safe else f'{location}.<key #{number}>'
             if not matched:
                 out.add_structure(FindingKind.OUT_OF_CATEGORY, where)

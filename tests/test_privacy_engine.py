@@ -5,6 +5,7 @@ format and the engine without any Media Lab report knowledge. Every report here 
 strings planted in them are made up.
 """
 import ast
+import builtins
 import copy
 import hashlib
 import io
@@ -20,6 +21,7 @@ from calculogic_medialab.privacy_engine import (DefinitionError, FindingKind, Lo
                                                 check_file, load_definitions, sanitize_file)
 from calculogic_medialab.privacy_engine import check as check_module
 from calculogic_medialab.privacy_engine import cli, safe_json
+from calculogic_medialab.privacy_engine import definition as definition_module
 from calculogic_medialab.privacy_engine.definition import build_definition
 from calculogic_medialab.privacy_engine.summary import CLEAN_LINE, render, render_sanitization
 
@@ -38,6 +40,7 @@ DEFINITION = {
         'label': {'pattern': '[a-z_]{1,16}', 'max_length': 16, 'free_text': False},
         'pair': {'pattern': '[a-z]+/[a-z]+', 'max_length': 32, 'free_text': False},
         'marker': {'values': [MARKER]},
+        'quantity': {'values': ['alpha', 'beta', 'gamma']},
     },
     'types': {'note': {'type': 'string', 'category': 'free', 'replace_with': '<withheld>'}},
     'root': {
@@ -58,8 +61,9 @@ DEFINITION = {
             'flag': {'type': 'boolean'},
             'nothing': {'type': 'null'},
             'sanitized': {'type': 'string', 'category': 'marker'},
+            'counts': {'type': 'map', 'keys': 'quantity', 'values': {'type': 'integer', 'maximum': 9}},
         },
-        'optional': ['comment', 'sanitized'],
+        'optional': ['comment', 'sanitized', 'counts'],
         'omit_when_sanitizing': ['comment'],
     },
     'sanitized': {'marker_key': 'sanitized', 'marker_value': MARKER, 'file_suffix': '.sanitized.json'},
@@ -115,6 +119,13 @@ class Workspace(unittest.TestCase):
 
     def check(self, report, names=()):
         return check_file(self.write_report(report), self.trusted, LocalNames(names))
+
+    def run_cli(self, *argv, stdin=None, stdout=None):
+        stdout = stdout or io.StringIO()
+        stderr = io.StringIO()
+        code = cli.main(list(argv), definitions_dir=self.trusted, prog='check', stdin=stdin or io.StringIO(),
+                        stdout=stdout, stderr=stderr)
+        return code, stdout.getvalue(), stderr.getvalue()
 
     def definitions(self):
         return load_definitions(self.trusted)
@@ -315,7 +326,7 @@ class FindingTests(Workspace):
             (FindingKind.PATH_LIKE_TEXT, '$.ratio'),
             (FindingKind.OUT_OF_CATEGORY, '$.label'),
             (FindingKind.OUT_OF_RANGE, '$.items'),
-            (FindingKind.NO_PERMITTED_FORM, '$.values.alpha'),
+            (FindingKind.NO_PERMITTED_FORM, '$.values.<key #1>'),
             (FindingKind.OUT_OF_CATEGORY, '$.values.<key #2>'),
         })
         self.assertFalse(result.clean)
@@ -425,7 +436,7 @@ class SanitizeTests(Workspace):
         self.assertEqual(outcome.recheck.digest, hashlib.sha256(data).hexdigest())
         self.assertTrue(outcome.recheck.clean)
         self.assertEqual(sorted(outcome.changes), [('$.comment', 'omitted'), ('$.note', 'replaced'),
-                                                   ('$.values.gamma', 'replaced')])
+                                                   ('$.values.<key #3>', 'replaced')])
         self.assertEqual(sorted(os.listdir(self.out)), ['report.sanitized.json'])
         self.assertTrue(check_file(self.destination, self.trusted, LocalNames(['Zebulon'])).clean)
         for planted in ('Zebulon', 'zebulon', 'Users'):
@@ -490,19 +501,143 @@ class SanitizeTests(Workspace):
         self.assert_nothing_published()
 
 
+class ReviewCorrectionTests(Workspace):
+    """Regressions for the PR #46 review findings P-I1 to P-I5."""
+
+    def test_p_i1_malformed_definitions_give_definition_invalid_without_an_exception(self):
+        root = DEFINITION['root']
+        cases = {
+            'list reference': definition(root={**root, 'properties': {**root['properties'], 'x': {'ref': []}}}),
+            'repetition too large for re': definition(categories={**DEFINITION['categories'], 'label': {
+                'pattern': 'a{99999999999}', 'max_length': 8, 'free_text': False}}),
+            'list marker value': definition(sanitized={**DEFINITION['sanitized'], 'marker_value': [MARKER]}),
+            'list category name': definition(types={'note': {'type': 'string', 'category': ['free']}}),
+            'object pattern': definition(categories={**DEFINITION['categories'], 'label': {
+                'pattern': {}, 'max_length': 8, 'free_text': False}}),
+        }
+        for name, raw in cases.items():
+            with self.subTest(name):
+                self.write_definition(raw)
+                result = self.check(REPORT)
+                self.assertEqual(kinds(result), [FindingKind.DEFINITION_INVALID])
+                code, out, err = self.run_cli(str(self.write_report(REPORT)))
+                self.assertEqual(code, 1)
+                self.assertNotIn('Traceback', out + err)
+                self.assertIn('definition_invalid', out)
+
+    def test_p_i1_unforeseen_errors_are_normalized_at_the_definition_boundary(self):
+        with mock.patch.object(definition_module, 'build_definition', side_effect=KeyError(PLANTED[2])):
+            with self.assertRaises(DefinitionError) as caught:
+                load_definitions(self.trusted)
+            result = self.check(REPORT)
+        self.assertNotIn(PLANTED[2], str(caught.exception))
+        self.assertEqual(kinds(result), [FindingKind.DEFINITION_INVALID])
+
+    def test_p_i2_a_names_file_with_a_byte_order_mark_still_finds_the_first_name(self):
+        names = self.root / 'names.txt'
+        names.write_bytes('\ufeffZebulon\r\nSecond Name\r\n'.encode('utf-8'))  # PowerShell 5.1 Set-Content -Encoding UTF8
+        report = str(self.write_report(dict(REPORT, note='by Zebulon')))
+        code, out, _ = self.run_cli(report, '--names-file', str(names))
+        self.assertEqual(code, 1)
+        self.assertIn('$.note  local_name', out)
+        self.assertIn('2 local names', out)
+        self.assertNotIn(CLEAN_LINE, out)
+
+    def test_p_i3_pattern_matched_map_keys_are_shown_by_ordinal(self):
+        report = dict(REPORT, values={'alpha': 1, 'privatekey': '/x'})
+        result = self.check(report)
+        self.assertEqual([(f.kind, f.location) for f in result.findings],
+                         [(FindingKind.PATH_LIKE_TEXT, '$.values.<key #2>')])
+        self.assertNotIn('privatekey', render(result))
+
+    def test_p_i3_enumerated_map_keys_stay_readable_unless_they_hold_a_local_name(self):
+        report = dict(REPORT, counts={'alpha': 1, 'beta': 10})
+        self.assertEqual([(f.kind, f.location) for f in self.check(report).findings],
+                         [(FindingKind.OUT_OF_RANGE, '$.counts.beta')])
+        withheld = self.check(report, ['bet'])
+        self.assertEqual({(f.kind, f.location) for f in withheld.findings},
+                         {(FindingKind.OUT_OF_RANGE, '$.counts.<key #2>'),
+                          (FindingKind.LOCAL_NAME, '$.counts.<key #2>'),
+                          (FindingKind.LOCAL_NAME, '$.values.<key #2>')})  # the pattern-matched key beta too
+
+    def test_p_i3_a_declared_name_holding_a_local_name_is_shown_by_ordinal(self):
+        result = self.check(dict(REPORT, ratio='/x'), ['ratio'])
+        self.assertEqual({(f.kind, f.location) for f in result.findings},
+                         {(FindingKind.OUT_OF_CATEGORY, '$.<key #3>'), (FindingKind.PATH_LIKE_TEXT, '$.<key #3>'),
+                          (FindingKind.LOCAL_NAME, '$.<key #3>')})
+        self.assertNotIn('ratio', render(result).lower())
+        source = self.write_report(dict(REPORT, note='/home/zebulon'))
+        outcome = sanitize_file(source, self.out / 'r.sanitized.json', self.trusted, LocalNames(['note']))
+        self.assertIs(outcome.refusal, Refusal.UNRESOLVED)  # a key holding a name has no authorized action
+        text = render(outcome.original) + render_sanitization(outcome)
+        self.assertNotIn('note', text.lower())
+        self.assertNotIn('zebulon', text.lower())
+
+    def test_p_i3_usage_errors_never_repeat_the_arguments(self):
+        for argv in (['--bogus=/home/zebulon'], [], [str(self.root / 'r.json'), 'C:\\Users\\Zebulon']):
+            with self.subTest(argv=argv):
+                code, out, err = self.run_cli(*argv)
+                self.assertEqual(code, 2)
+                self.assertEqual(err, cli.USAGE_ERROR + '\n')
+                self.assertNotIn('ebulon', out + err)
+
+    def test_p_i4_sanitization_keeps_every_number_literal_exactly(self):
+        literals = ['0.123456789012345678901', '1E5', '-0.0', '1.0']
+        data = ('{"kind": "test report", "revision": 1, "ratio": "47296/3", "pair": "media/a", '
+                '"note": "/home/zebulon", "label": "alpha", "count": -0, '
+                '"values": {"alpha": 10, "beta": "1/1000", "gamma": "text"}, '
+                '"items": [' + ', '.join(literals) + '], "flag": true, "nothing": null}').encode('ascii')
+        source = self.write_report(data)
+        destination = self.out / 'r.sanitized.json'
+        outcome = sanitize_file(source, destination, self.trusted)
+        self.assertTrue(outcome.published, outcome)
+        self.assertEqual(outcome.changes, (('$.note', 'replaced'),))
+        copied = destination.read_text(encoding='ascii')
+        for literal in literals + ['"count": -0,', '"alpha": 10']:
+            self.assertIn(literal, copied)
+        self.assertEqual(json.loads(copied), dict(json.loads(data), note='<withheld>', sanitized=MARKER))
+        self.assertEqual(copied, json.dumps(dict(json.loads(data), note='<withheld>', sanitized=MARKER), indent=2)
+                         .replace('0.12345678901234568', literals[0]).replace('100000.0', '1E5')
+                         .replace('"count": 0', '"count": -0') + '\n')
+
+    def test_p_i5_the_file_itself_is_read_no_further_than_the_limit_plus_one_byte(self):
+        path = self.write_report(b' ' * 100_000)
+        offsets, streams = [], []
+        real_open = builtins.open
+
+        class Recording:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.stream.close()
+
+            def read(self, size):
+                chunk = self.stream.read(size)
+                offsets.append(os.lseek(self.stream.fileno(), 0, os.SEEK_CUR))  # where the file really is
+                return chunk
+
+        def recording_open(*args, **kwargs):
+            stream = real_open(*args, **kwargs)
+            streams.append(stream)
+            return Recording(stream)
+
+        with mock.patch.object(safe_json, 'open', recording_open, create=True):
+            with self.assertRaises(safe_json.ReadingStop):
+                safe_json.read_bounded(path, 4096)
+        self.assertIsInstance(streams[0], io.RawIOBase)
+        self.assertEqual(max(offsets), 4097)
+
+
 class FakeTerminal(io.StringIO):
     def isatty(self):
         return True
 
 
 class CommandTests(Workspace):
-
-    def run_cli(self, *argv, stdin=None, stdout=None):
-        stdout = stdout or io.StringIO()
-        stderr = io.StringIO()
-        code = cli.main(list(argv), definitions_dir=self.trusted, prog='check', stdin=stdin or io.StringIO(),
-                        stdout=stdout, stderr=stderr)
-        return code, stdout.getvalue(), stderr.getvalue()
 
     def test_exit_status_and_summary(self):
         code, out, _ = self.run_cli(str(self.write_report(REPORT)))

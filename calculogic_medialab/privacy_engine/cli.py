@@ -24,8 +24,23 @@ REVEAL_WARNING = (
     'and any external capture, report capture included, can keep them. They are not shareable.')
 
 
+class UsageError(Exception):
+    pass
+
+
+class _Parser(argparse.ArgumentParser):
+    """argparse's own errors repeat the arguments given, which can hold a name or a path (P-I3): replace them
+    with fixed text."""
+
+    def error(self, message):
+        raise UsageError()
+
+
+USAGE_ERROR = 'The arguments were not understood; nothing was checked. Run with --help for usage.'
+
+
 def _parser(prog):
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog=prog, description='Check a report locally before sharing it. Nothing is sent anywhere.')
     parser.add_argument('report', help='the report file to check')
     parser.add_argument('--name', action='append', default=[], metavar='TEXT',
@@ -43,7 +58,8 @@ def _names(arguments, stderr):
     if arguments.names_file is not None:
         try:
             data = safe_json.read_bounded(arguments.names_file, NAMES_FILE_LIMIT)
-            texts.extend(line for line in data.decode('utf-8').splitlines() if line.strip())
+            # utf-8-sig: Windows PowerShell 5.1 writes a byte order mark, which must not become part of a name
+            texts.extend(line for line in data.decode('utf-8-sig').splitlines() if line.strip())
         except (safe_json.ReadingStop, UnicodeDecodeError):
             stderr.write('The names file could not be used: it must be UTF-8 text of at most 64 KiB.\n')
             return None
@@ -78,7 +94,11 @@ def _reveal(findings, stdin, stdout):
 
 def main(argv=None, *, definitions_dir, prog=None, stdin=None, stdout=None, stderr=None):
     stdin, stdout, stderr = stdin or sys.stdin, stdout or sys.stdout, stderr or sys.stderr
-    arguments = _parser(prog).parse_args(argv)
+    try:
+        arguments = _parser(prog).parse_args(argv)
+    except UsageError:
+        stderr.write(USAGE_ERROR + '\n')
+        return 2
     names = _names(arguments, stderr)
     if names is None:
         return 2
