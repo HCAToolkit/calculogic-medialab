@@ -1,0 +1,2299 @@
+{
+ "report": "Media Lab slice A research report; not a Media Lab format",
+ "report_revision": 1,
+ "label": "R1",
+ "repository_commit": "6cc8198fb6610a203c53fffa19bb0be4f97b656e",
+ "python": "3.13.18",
+ "system": "Linux",
+ "provider": "ffprobe",
+ "tool_version": "6.1.1-3ubuntu5",
+ "decode_selection": "all",
+ "elapsed_seconds": 0.2,
+ "evidence_outcome": "match",
+ "passes": {
+  "metadata": {
+   "attempted": true,
+   "started": true,
+   "exit_status": 0,
+   "stderr_line_count": 0,
+   "stopped": "no",
+   "structurally_complete_end": true
+  },
+  "packets": {
+   "attempted": true,
+   "started": true,
+   "exit_status": 0,
+   "stderr_line_count": 0,
+   "stopped": "no",
+   "structurally_complete_end": true
+  },
+  "decoded": {
+   "attempted": true,
+   "started": true,
+   "exit_status": 0,
+   "stderr_line_count": 0,
+   "stopped": "no",
+   "structurally_complete_end": true
+  }
+ },
+ "packet_coverage": {
+  "records_encountered": 606,
+  "records_malformed": 0,
+  "records_without_stream_index": 0,
+  "records_malformed_stream_index": 0,
+  "records_unassigned": 0,
+  "records_attributed": 606,
+  "incomplete_record_discarded": false
+ },
+ "decoded_coverage": {
+  "records_encountered": 606,
+  "records_malformed": 0,
+  "records_without_stream_index": 0,
+  "records_malformed_stream_index": 0,
+  "records_unassigned": 0,
+  "records_not_included": 0,
+  "records_attributed": 606,
+  "incomplete_record_discarded": false,
+  "subtitle_sections": 0,
+  "ignored_lines": 0
+ },
+ "format": {
+  "start_time": {
+   "tier": "reported",
+   "value": "0"
+  },
+  "duration": {
+   "tier": "reported",
+   "value": "3063/1000"
+  },
+  "format_name": {
+   "tier": "reported",
+   "value": "matroska,webm"
+  },
+  "nb_streams": {
+   "tier": "reported",
+   "value": 4
+  }
+ },
+ "streams": [
+  {
+   "index": 0,
+   "decoded_inclusion": "included",
+   "metadata": {
+    "codec_type": {
+     "tier": "reported",
+     "value": "video"
+    },
+    "codec_name": {
+     "tier": "reported",
+     "value": "h264"
+    },
+    "time_base": {
+     "tier": "reported",
+     "value": "1/1000"
+    },
+    "start_pts": {
+     "tier": "reported",
+     "value": {
+      "ticks": 0,
+      "time_base": "1/1000"
+     }
+    },
+    "start_time": {
+     "tier": "reported",
+     "value": "0"
+    },
+    "duration_ts": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "duration": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "nb_frames": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "r_frame_rate": {
+     "tier": "reported",
+     "value": "60"
+    },
+    "avg_frame_rate": {
+     "tier": "reported",
+     "value": "60"
+    },
+    "sample_rate": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "channels": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "initial_padding": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "duration_tag": {
+     "tier": "reported",
+     "value": "00:00:03.000000000"
+    }
+   },
+   "packets": {
+    "first_encountered_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 0,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "last_encountered_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 2967,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "min_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 0,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 2983,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "first_encountered_dts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 0,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 178,
+      "records_skipped": 2,
+      "skip_reasons": {
+       "missing_dts": 2
+      }
+     }
+    },
+    "min_dts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 0,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 178,
+      "records_skipped": 2,
+      "skip_reasons": {
+       "missing_dts": 2
+      }
+     }
+    },
+    "max_dts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 2950,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 178,
+      "records_skipped": 2,
+      "skip_reasons": {
+       "missing_dts": 2
+      }
+     }
+    },
+    "packet_count": {
+     "tier": "measured",
+     "value": 180,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "non_increasing_pts_count": {
+     "tier": "measured",
+     "value": 87,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "tested_pts_pairs": {
+     "tier": "measured",
+     "value": 179,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "non_increasing_dts_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 178,
+      "records_skipped": 2,
+      "skip_reasons": {
+       "missing_dts": 2
+      }
+     }
+    },
+    "tested_dts_pairs": {
+     "tier": "measured",
+     "value": 177,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 178,
+      "records_skipped": 2,
+      "skip_reasons": {
+       "missing_dts": 2
+      }
+     }
+    },
+    "max_observed_packet_end": {
+     "tier": "inferred",
+     "value": {
+      "ticks": 2999,
+      "time_base": "1/1000"
+     },
+     "method": "max_pts_plus_duration",
+     "coordinate": "demuxed_packet",
+     "inputs": [
+      {
+       "record": "packet",
+       "ordinal": 589,
+       "pts": {
+        "ticks": 2983,
+        "time_base": "1/1000"
+       },
+       "duration": {
+        "ticks": 16,
+        "time_base": "1/1000"
+       }
+      }
+     ],
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "skip_samples_packets": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "discard_padding_packets": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "side_data_conflicts": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "side_data_malformed": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    }
+   },
+   "skip_samples_examples": [],
+   "discard_padding_examples": [],
+   "decoded": {
+    "frame_count": {
+     "tier": "measured",
+     "value": 180,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "first_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 0,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "last_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 2983,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "min_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 0,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 2983,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "non_increasing_presented_pts_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "tested_presented_pts_pairs": {
+     "tier": "measured",
+     "value": 179,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "best_effort_differs_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_presented_end": {
+     "tier": "inferred",
+     "value": {
+      "ticks": 2999,
+      "time_base": "1/1000"
+     },
+     "method": "max_pts_plus_duration",
+     "coordinate": "decoded_presentation",
+     "inputs": [
+      {
+       "record": "frame",
+       "ordinal": 605,
+       "pts": {
+        "ticks": 2983,
+        "time_base": "1/1000"
+       },
+       "duration": {
+        "ticks": 16,
+        "time_base": "1/1000"
+       }
+      }
+     ],
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    }
+   },
+   "cadence": {
+    "cadence_tested_steps": {
+     "tier": "measured",
+     "value": 179,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 179,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "cadence_untested_steps": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 179,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "cadence_non_increasing_steps": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 179,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "min_increasing_presented_step": {
+     "tier": "measured",
+     "value": {
+      "ticks": 16,
+      "time_base": "1/1000"
+     },
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 179,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "max_increasing_presented_step": {
+     "tier": "measured",
+     "value": {
+      "ticks": 17,
+      "time_base": "1/1000"
+     },
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 179,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "common_timestamp_spacing": {
+     "tier": "measured",
+     "value": {
+      "ticks": 1,
+      "time_base": "1/1000"
+     },
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "common_spacing_offsets": {
+     "tier": "measured",
+     "value": 179,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "common_spacing_distinct_offsets": {
+     "tier": "measured",
+     "value": 2,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 180,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "cadence_steps_outside_table": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 180,
+      "records_contributing": 179,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    }
+   },
+   "presented_steps": [
+    {
+     "step": 16,
+     "steps": 60
+    },
+    {
+     "step": 17,
+     "steps": 119
+    }
+   ],
+   "grid_tests": [
+    {
+     "sources": [
+      "r_frame_rate",
+      "avg_frame_rate"
+     ],
+     "anchor": "first_presented_pts",
+     "assessment": {
+      "placement": "within_one_tick",
+      "sequence": [
+       "skipped_points"
+      ],
+      "evidence_limits": []
+     },
+     "values": {
+      "grid_exact_frames": {
+       "tier": "measured",
+       "value": 60,
+       "qualification": {
+        "records_considered": 180,
+        "records_contributing": 180,
+        "records_skipped": 0,
+        "skip_reasons": {}
+       }
+      },
+      "grid_within_tick_frames": {
+       "tier": "measured",
+       "value": 120,
+       "qualification": {
+        "records_considered": 180,
+        "records_contributing": 180,
+        "records_skipped": 0,
+        "skip_reasons": {}
+       }
+      },
+      "grid_off_point_frames": {
+       "tier": "measured",
+       "value": 0,
+       "qualification": {
+        "records_considered": 180,
+        "records_contributing": 180,
+        "records_skipped": 0,
+        "skip_reasons": {}
+       }
+      },
+      "grid_max_abs_residual": {
+       "tier": "measured",
+       "value": {
+        "ticks": "1/3",
+        "time_base": "1/1000"
+       },
+       "qualification": {
+        "records_considered": 180,
+        "records_contributing": 180,
+        "records_skipped": 0,
+        "skip_reasons": {}
+       }
+      },
+      "grid_regular_steps": {
+       "tier": "measured",
+       "value": 179,
+       "qualification": {
+        "records_considered": 180,
+        "records_contributing": 179,
+        "records_skipped": 1,
+        "skip_reasons": {
+         "first_frame": 1
+        }
+       }
+      },
+      "grid_skip_steps": {
+       "tier": "measured",
+       "value": 0,
+       "qualification": {
+        "records_considered": 180,
+        "records_contributing": 179,
+        "records_skipped": 1,
+        "skip_reasons": {
+         "first_frame": 1
+        }
+       }
+      },
+      "grid_skipped_points": {
+       "tier": "measured",
+       "value": 0,
+       "qualification": {
+        "records_considered": 180,
+        "records_contributing": 179,
+        "records_skipped": 1,
+        "skip_reasons": {
+         "first_frame": 1
+        }
+       }
+      },
+      "grid_repeated_point_steps": {
+       "tier": "measured",
+       "value": 0,
+       "qualification": {
+        "records_considered": 180,
+        "records_contributing": 179,
+        "records_skipped": 1,
+        "skip_reasons": {
+         "first_frame": 1
+        }
+       }
+      },
+      "grid_backward_steps": {
+       "tier": "measured",
+       "value": 0,
+       "qualification": {
+        "records_considered": 180,
+        "records_contributing": 179,
+        "records_skipped": 1,
+        "skip_reasons": {
+         "first_frame": 1
+        }
+       }
+      }
+     },
+     "examples": [
+      {
+       "kind": "off_point",
+       "ordinal": 7,
+       "pts": {
+        "ticks": 117,
+        "time_base": "1/1000"
+       },
+       "point": 7,
+       "residual": "47296/3",
+       "skipped_points": 0
+      },
+      {
+       "kind": "skip",
+       "ordinal": 90,
+       "pts": {
+        "ticks": 1517,
+        "time_base": "1/1000"
+       },
+       "point": 91,
+       "residual": "-1/3",
+       "skipped_points": 1
+      }
+     ],
+     "example_enumeration": {
+      "skip": {
+       "count": {
+        "tier": "measured",
+        "value": 0,
+        "qualification": {
+         "records_considered": 180,
+         "records_contributing": 179,
+         "records_skipped": 1,
+         "skip_reasons": {
+          "first_frame": 1
+         }
+        }
+       },
+       "retained_examples": 0,
+       "all_occurrences_retained": true
+      },
+      "off_point": {
+       "count": {
+        "tier": "measured",
+        "value": 0,
+        "qualification": {
+         "records_considered": 180,
+         "records_contributing": 180,
+         "records_skipped": 0,
+         "skip_reasons": {}
+        }
+       },
+       "retained_examples": 0,
+       "all_occurrences_retained": true
+      },
+      "repeated_point": {
+       "count": {
+        "tier": "measured",
+        "value": 0,
+        "qualification": {
+         "records_considered": 180,
+         "records_contributing": 179,
+         "records_skipped": 1,
+         "skip_reasons": {
+          "first_frame": 1
+         }
+        }
+       },
+       "retained_examples": 0,
+       "all_occurrences_retained": true
+      },
+      "backward": {
+       "count": {
+        "tier": "measured",
+        "value": 0,
+        "qualification": {
+         "records_considered": 180,
+         "records_contributing": 179,
+         "records_skipped": 1,
+         "skip_reasons": {
+          "first_frame": 1
+         }
+        }
+       },
+       "retained_examples": 0,
+       "all_occurrences_retained": true
+      }
+     }
+    }
+   ]
+  },
+  {
+   "index": 1,
+   "decoded_inclusion": "included",
+   "metadata": {
+    "codec_type": {
+     "tier": "reported",
+     "value": "audio"
+    },
+    "codec_name": {
+     "tier": "reported",
+     "value": "aac"
+    },
+    "time_base": {
+     "tier": "reported",
+     "value": "1/1000"
+    },
+    "start_pts": {
+     "tier": "reported",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     }
+    },
+    "start_time": {
+     "tier": "reported",
+     "value": "21/1000"
+    },
+    "duration_ts": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "duration": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "nb_frames": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "r_frame_rate": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "avg_frame_rate": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "sample_rate": {
+     "tier": "reported",
+     "value": "48000"
+    },
+    "channels": {
+     "tier": "reported",
+     "value": 1
+    },
+    "initial_padding": {
+     "tier": "reported",
+     "value": 1024
+    },
+    "duration_tag": {
+     "tier": "reported",
+     "value": "00:00:03.063000000"
+    }
+   },
+   "packets": {
+    "first_encountered_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "last_encountered_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "min_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "first_encountered_dts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "min_dts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_dts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "packet_count": {
+     "tier": "measured",
+     "value": 142,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "non_increasing_pts_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "tested_pts_pairs": {
+     "tier": "measured",
+     "value": 141,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "non_increasing_dts_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "tested_dts_pairs": {
+     "tier": "measured",
+     "value": 141,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_observed_packet_end": {
+     "tier": "inferred",
+     "value": {
+      "ticks": 3050,
+      "time_base": "1/1000"
+     },
+     "method": "max_pts_plus_duration",
+     "coordinate": "demuxed_packet",
+     "inputs": [
+      {
+       "record": "packet",
+       "ordinal": 603,
+       "pts": {
+        "ticks": 3029,
+        "time_base": "1/1000"
+       },
+       "duration": {
+        "ticks": 21,
+        "time_base": "1/1000"
+       }
+      }
+     ],
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "missing_duration": 1
+      }
+     }
+    },
+    "skip_samples_packets": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "discard_padding_packets": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "side_data_conflicts": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "side_data_malformed": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    }
+   },
+   "skip_samples_examples": [
+    {
+     "ordinal": 0,
+     "pts": {
+      "ticks": -21,
+      "time_base": "1/1000"
+     },
+     "value": 1024
+    }
+   ],
+   "discard_padding_examples": [
+    {
+     "ordinal": 140,
+     "pts": {
+      "ticks": 2965,
+      "time_base": "1/1000"
+     },
+     "value": 512
+    }
+   ],
+   "decoded": {
+    "frame_count": {
+     "tier": "measured",
+     "value": 142,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "first_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "last_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "min_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "non_increasing_presented_pts_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "tested_presented_pts_pairs": {
+     "tier": "measured",
+     "value": 141,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "best_effort_differs_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_presented_end": {
+     "tier": "unknown",
+     "reason": "input_unavailable",
+     "coordinate": "decoded_presentation",
+     "missing_inputs": [
+      "sample_rate",
+      "time_base"
+     ]
+    },
+    "decoded_sample_count": {
+     "tier": "measured",
+     "value": 145408,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "continuity_tested_boundaries": {
+     "tier": "measured",
+     "value": 141,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "continuity_untested_boundaries": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "continuity_breaks": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    }
+   },
+   "continuity_examples": [
+    {
+     "ordinal": 12,
+     "pts": {
+      "ticks": 235,
+      "time_base": "1/1000"
+     },
+     "gap": "21/1000"
+    }
+   ],
+   "continuity_enumeration": {
+    "count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "retained_examples": 0,
+    "all_occurrences_retained": true
+   }
+  },
+  {
+   "index": 2,
+   "decoded_inclusion": "included",
+   "metadata": {
+    "codec_type": {
+     "tier": "reported",
+     "value": "audio"
+    },
+    "codec_name": {
+     "tier": "reported",
+     "value": "aac"
+    },
+    "time_base": {
+     "tier": "reported",
+     "value": "1/1000"
+    },
+    "start_pts": {
+     "tier": "reported",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     }
+    },
+    "start_time": {
+     "tier": "reported",
+     "value": "21/1000"
+    },
+    "duration_ts": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "duration": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "nb_frames": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "r_frame_rate": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "avg_frame_rate": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "sample_rate": {
+     "tier": "reported",
+     "value": "48000"
+    },
+    "channels": {
+     "tier": "reported",
+     "value": 1
+    },
+    "initial_padding": {
+     "tier": "reported",
+     "value": 1024
+    },
+    "duration_tag": {
+     "tier": "reported",
+     "value": "00:00:03.063000000"
+    }
+   },
+   "packets": {
+    "first_encountered_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "last_encountered_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "min_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "first_encountered_dts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "min_dts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_dts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "packet_count": {
+     "tier": "measured",
+     "value": 142,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "non_increasing_pts_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "tested_pts_pairs": {
+     "tier": "measured",
+     "value": 141,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "non_increasing_dts_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "tested_dts_pairs": {
+     "tier": "measured",
+     "value": 141,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_observed_packet_end": {
+     "tier": "inferred",
+     "value": {
+      "ticks": 3050,
+      "time_base": "1/1000"
+     },
+     "method": "max_pts_plus_duration",
+     "coordinate": "demuxed_packet",
+     "inputs": [
+      {
+       "record": "packet",
+       "ordinal": 604,
+       "pts": {
+        "ticks": 3029,
+        "time_base": "1/1000"
+       },
+       "duration": {
+        "ticks": 21,
+        "time_base": "1/1000"
+       }
+      }
+     ],
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "missing_duration": 1
+      }
+     }
+    },
+    "skip_samples_packets": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "discard_padding_packets": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "side_data_conflicts": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "side_data_malformed": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    }
+   },
+   "skip_samples_examples": [],
+   "discard_padding_examples": [],
+   "decoded": {
+    "frame_count": {
+     "tier": "measured",
+     "value": 142,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "first_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "last_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "min_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "non_increasing_presented_pts_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "tested_presented_pts_pairs": {
+     "tier": "measured",
+     "value": 141,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "best_effort_differs_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_presented_end": {
+     "tier": "inferred",
+     "value": {
+      "ticks": "9151/3",
+      "time_base": "1/1000"
+     },
+     "method": "max_pts_plus_samples",
+     "coordinate": "decoded_presentation",
+     "inputs": [
+      {
+       "record": "audio_frame",
+       "ordinal": 602,
+       "pts": {
+        "ticks": 3029,
+        "time_base": "1/1000"
+       },
+       "nb_samples": 1024
+      },
+      {
+       "tier": "reported",
+       "value": "48000"
+      }
+     ],
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "decoded_sample_count": {
+     "tier": "measured",
+     "value": 145408,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "continuity_tested_boundaries": {
+     "tier": "measured",
+     "value": 141,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "continuity_untested_boundaries": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "continuity_breaks": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    }
+   },
+   "continuity_examples": [],
+   "continuity_enumeration": {
+    "count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "retained_examples": 0,
+    "all_occurrences_retained": true
+   }
+  },
+  {
+   "index": 3,
+   "decoded_inclusion": "included",
+   "metadata": {
+    "codec_type": {
+     "tier": "reported",
+     "value": "audio"
+    },
+    "codec_name": {
+     "tier": "reported",
+     "value": "aac"
+    },
+    "time_base": {
+     "tier": "reported",
+     "value": "1/1000"
+    },
+    "start_pts": {
+     "tier": "reported",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     }
+    },
+    "start_time": {
+     "tier": "reported",
+     "value": "21/1000"
+    },
+    "duration_ts": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "duration": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "nb_frames": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "r_frame_rate": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "avg_frame_rate": {
+     "tier": "unknown",
+     "reason": "not_reported",
+     "missing_inputs": []
+    },
+    "sample_rate": {
+     "tier": "reported",
+     "value": "48000"
+    },
+    "channels": {
+     "tier": "reported",
+     "value": 2
+    },
+    "initial_padding": {
+     "tier": "reported",
+     "value": 1024
+    },
+    "duration_tag": {
+     "tier": "reported",
+     "value": "00:00:03.063000000"
+    }
+   },
+   "packets": {
+    "first_encountered_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "last_encountered_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "min_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "first_encountered_dts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "min_dts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_dts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "demuxed_packet",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "packet_count": {
+     "tier": "measured",
+     "value": 142,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "non_increasing_pts_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "tested_pts_pairs": {
+     "tier": "measured",
+     "value": 141,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "non_increasing_dts_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "tested_dts_pairs": {
+     "tier": "measured",
+     "value": 141,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_observed_packet_end": {
+     "tier": "inferred",
+     "value": {
+      "ticks": 3050,
+      "time_base": "1/1000"
+     },
+     "method": "max_pts_plus_duration",
+     "coordinate": "demuxed_packet",
+     "inputs": [
+      {
+       "record": "packet",
+       "ordinal": 605,
+       "pts": {
+        "ticks": 3029,
+        "time_base": "1/1000"
+       },
+       "duration": {
+        "ticks": 21,
+        "time_base": "1/1000"
+       }
+      }
+     ],
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "missing_duration": 1
+      }
+     }
+    },
+    "skip_samples_packets": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "discard_padding_packets": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "side_data_conflicts": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "side_data_malformed": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    }
+   },
+   "skip_samples_examples": [],
+   "discard_padding_examples": [],
+   "decoded": {
+    "frame_count": {
+     "tier": "measured",
+     "value": 142,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "first_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "last_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "min_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 21,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_presented_pts": {
+     "tier": "measured",
+     "value": {
+      "ticks": 3029,
+      "time_base": "1/1000"
+     },
+     "coordinate": "decoded_presentation",
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "non_increasing_presented_pts_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "tested_presented_pts_pairs": {
+     "tier": "measured",
+     "value": 141,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "best_effort_differs_count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "max_presented_end": {
+     "tier": "inferred",
+     "value": {
+      "ticks": "9151/3",
+      "time_base": "1/1000"
+     },
+     "method": "max_pts_plus_samples",
+     "coordinate": "decoded_presentation",
+     "inputs": [
+      {
+       "record": "audio_frame",
+       "ordinal": 603,
+       "pts": {
+        "ticks": 3029,
+        "time_base": "1/1000"
+       },
+       "nb_samples": 1024
+      },
+      {
+       "tier": "reported",
+       "value": "48000"
+      }
+     ],
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "decoded_sample_count": {
+     "tier": "measured",
+     "value": 145408,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 142,
+      "records_skipped": 0,
+      "skip_reasons": {}
+     }
+    },
+    "continuity_tested_boundaries": {
+     "tier": "measured",
+     "value": 141,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "continuity_untested_boundaries": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "continuity_breaks": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    }
+   },
+   "continuity_examples": [],
+   "continuity_enumeration": {
+    "count": {
+     "tier": "measured",
+     "value": 0,
+     "qualification": {
+      "records_considered": 142,
+      "records_contributing": 141,
+      "records_skipped": 1,
+      "skip_reasons": {
+       "first_frame": 1
+      }
+     }
+    },
+    "retained_examples": 0,
+    "all_occurrences_retained": true
+   }
+  }
+ ]
+}
